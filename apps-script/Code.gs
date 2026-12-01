@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 13;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import
+const SCRIPT_VERSION = 14;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -264,8 +264,8 @@ function emailReport_(r) {
       tile(res.worked ? hrs_(res.worked) : '—', 'Hours worked', 'from the timeclock') + '</tr></table>';
     if (res.productivity != null) html += '<p style="font:14px Arial,sans-serif;margin:4px 0">The work finished would take <b>' + hrs_(res.earned) + ' hours</b> at target pace, done in <b>' + hrs_(res.worked) + ' hours worked</b>.</p>';
     if (res.techs.length) {
-      html += h3('By tech') + tbl + th('Tech') + thn('Worked') + thn('Output vs target') + '</tr>';
-      res.techs.forEach(t => { html += '<tr>' + td(esc_(t.name)) + tdn(t.worked ? hrs_(t.worked) : '—') + tdn(pctCell(t.worked ? t.earned / t.worked : null)) + '</tr>'; });
+      html += h3('Hours worked by tech') + tbl + th('Tech') + thn('Worked') + '</tr>';
+      res.techs.forEach(t => { html += '<tr>' + td(esc_(t.name)) + tdn(t.worked ? hrs_(t.worked) : '—') + '</tr>'; });
       html += '</table>';
     }
     if (res.products.length) {
@@ -329,7 +329,7 @@ function emailReport_(r) {
   if (note) text += note + '\n\n';
   if (res) {
     text += 'YESTERDAY · ' + res.label + '\nOutput vs target: ' + pct_(res.productivity) + ' (goal ' + res.goal + '%)\nHours worked: ' + (res.worked ? hrs_(res.worked) : '—') + '\n';
-    if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—') + ', ' + pct_(t.worked ? t.earned / t.worked : null) + ' of target').join('\n') + '\n';
+    if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—')).join('\n') + '\n';
     if (res.products.length) text += 'Shipped\n' + res.products.map(p => '  ' + p.name + ': ' + num_(p.finished) + ' units' + (p.orders != null ? ' in ' + num_(p.orders) + (p.orders === 1 ? ' order' : ' orders') : '') + (p.started != null ? ', ' + num_(p.started) + ' started' : '') + (p.planned != null ? ' (' + num_(p.planned) + ' planned)' : '') + (p.ssUnits != null ? ' · ShipStation ' + num_(p.ssUnits) + ' units' + (p.ssOrders != null ? ' / ' + num_(p.ssOrders) + ' orders' : '') : '')).join('\n') + '\n';
     if (res.notStarted.length) text += res.notStarted.map(x => 'PLANNED BUT NOT LOGGED: ' + num_(x.planned) + ' ' + x.name + ' planned, ' + num_(x.started) + ' logged at ' + x.step).join('\n') + '\n';
     if (res.stuck.length) text += 'Started, not shipped (2+ days)\n' + res.stuck.map(t => '  #' + t.order + ' ' + t.product + ', ' + num_(t.units) + ' units, started ' + t.started + ' (' + num_(t.days) + ' days)').join('\n') + '\n';
