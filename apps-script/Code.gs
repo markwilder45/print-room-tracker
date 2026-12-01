@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 14;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table
+const SCRIPT_VERSION = 15;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -291,9 +291,9 @@ function emailReport_(r) {
       html += '</table>';
     }
     if (res.steps.length) {
-      html += h3('Units done vs expected') + tbl + th('Product') + th('Step') + thn('Done') + thn('Expected') + thn('Pace') + '</tr>';
-      res.steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step)) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(x.expected == null ? '—' : num_(x.expected, 1)) + tdn(x.expected ? pctCell(x.units / x.expected) : '—') + '</tr>'; });
-      html += '</table><p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">Expected is what the target rate would produce in the time logged on that step. Maintenance and clean-up count at the time logged.</p>';
+      html += h3('Done by step') + tbl + th('Product') + th('Step') + thn('Done') + thn('Hours') + '</tr>';
+      res.steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step)) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(x.hours == null ? '—' : hrs_(x.hours)) + '</tr>'; });
+      html += '</table><p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">Hours are the time logged on that step.</p>';
     }
     if (res.unrated.length) html += '<p style="font:13px Arial,sans-serif;color:' + muted + ';margin:8px 0">No target yet, so not counted: ' + res.unrated.map(u => esc_(u.product) + ' · ' + esc_(u.step) + (u.units ? ' (' + num_(u.units) + ')' : '')).join(', ') + '.</p>';
     html += h2("Today's forecast · " + esc_(label));
@@ -369,7 +369,7 @@ function parseResults_(x) {
   const techs = (Array.isArray(x.techs) ? x.techs : []).slice(0, 30).map(t => ({ name: str_(t.name, 60), worked: n(t.worked), earned: n(t.earned), logged: n(t.logged) })).filter(t => t.name && (t.worked || t.earned || t.logged));
   const opt = v => v == null || v === '' ? null : n(v);
   const products = (Array.isArray(x.products) ? x.products : []).slice(0, 30).map(p => ({ name: str_(p.name, 60), finished: n(p.finished), planned: opt(p.planned), orders: opt(p.orders), started: opt(p.started), ssUnits: opt(p.ssUnits), ssOrders: opt(p.ssOrders) })).filter(p => p.name && (p.finished || p.planned || p.started || p.ssUnits));
-  const steps = (Array.isArray(x.steps) ? x.steps : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: s.units == null ? null : n(s.units), expected: opt(s.expected), earned: n(s.earned) })).filter(s => s.earned > 0);
+  const steps = (Array.isArray(x.steps) ? x.steps : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: s.units == null ? null : n(s.units), expected: opt(s.expected), earned: n(s.earned), hours: opt(s.hours) })).filter(s => s.earned > 0);
   const notStarted = (Array.isArray(x.notStarted) ? x.notStarted : []).slice(0, 20).map(t => ({ name: str_(t.name, 60), planned: n(t.planned), started: n(t.started), step: str_(t.step, 60) || 'the first step' })).filter(t => t.name && t.planned > 0);
   const carry = (Array.isArray(x.carry) ? x.carry : []).slice(0, 30).map(c => ({ name: str_(c.name, 60), open: n(c.open), note: str_(c.note, 200), waiting: str_(c.waiting, 160), hours: n(c.hours) })).filter(c => c.name && c.open > 0);
   const stuck = (Array.isArray(x.stuck) ? x.stuck : []).slice(0, 40).map(t => ({ product: str_(t.product, 60), order: str_(t.order, 40), started: str_(t.started, 20), days: n(t.days), units: n(t.units) })).filter(t => t.order);

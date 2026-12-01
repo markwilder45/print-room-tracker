@@ -1397,7 +1397,7 @@ function resultsForReport(){
     worked: R.worked, earned: R.earned, logged: R.logged,
     techs: R.techs.filter(t => t.worked || t.earned || t.logged).map(t => ({ name: t.name, worked: t.worked, earned: t.earned, logged: t.logged })),
     products: R.products.map(x => ({ name: x.name, started: x.started, finished: x.finished, planned: x.planned, orders: x.orders, ssUnits: ssCovers(date) ? (x.ssUnits || 0) : null, ssOrders: ssCovers(date) ? (x.ssOrders || 0) : null })),
-    steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned })),
+    steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned, hours: x.logged })),
     unrated: R.unrated.slice(0, 12),
     stuck: stuckOrders(),
     notStarted: notStarted(R).map(x => ({ name: x.name, planned: x.planned, started: x.started, step: x.step })),
