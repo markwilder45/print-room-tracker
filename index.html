@@ -82,8 +82,9 @@ select{text-overflow:ellipsis}
 .picker{text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--ink);display:grid;gap:8px;border:1px solid var(--line);border-radius:var(--r);padding:10px;background:var(--surface);width:100%}
 .picker .ph{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
 .picker .plist{max-height:300px;overflow:auto;display:grid;border-top:1px solid var(--line)}
-.picker .po{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;gap:4px 10px;align-items:start;padding:8px 2px;border-bottom:1px solid var(--line);cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--ink)}
-.picker .po input{width:auto;margin-top:3px}
+.picker .po{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:4px 12px;align-items:center;padding:6px 2px;border-bottom:1px solid var(--line);cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--ink)}
+.picker .po input{width:auto;margin:0}
+.picker .po .pu{font-family:var(--mono);font-size:13px;text-align:right;white-space:nowrap}
 .picker .po .on{font-family:var(--mono);font-size:13px;white-space:nowrap}
 .picker .po .it{color:var(--muted);font-size:13px}
 .picker .po.sel{background:var(--chip)}
@@ -798,7 +799,8 @@ function beginEdit(e){
   $("#entryCard").scrollIntoView({behavior:"smooth", block:"start"});
 }
 
-function renderTimers(fresh){
+function renderTimers(fresh){ keepPickScroll(() => renderTimers_(fresh)); }
+function renderTimers_(fresh){
   const typed = {}; if (!fresh) $$("#timers input[id], #timers select[id]").forEach(i => typed[i.id] = i.value);
   const focusId = document.activeElement?.id;
   paintTimers();
@@ -1895,22 +1897,28 @@ function pickerHTML(scope, pid, sid, own){
   const shown = !q ? all : all.filter(o => [o.n, o.store, o.dist, ...o.items.flatMap(i => [i.sku, i.name])].join(" ").toLowerCase().includes(q));
   const fc = todayStr(), age = d => { if (!d) return ""; const n = Math.max(0, Math.round((parseYmd(fc) - parseYmd(d)) / 86400000)); return `<span class="pill ${n >= 3 ? "bad" : n >= 2 ? "warn" : "good"}">${n === 0 ? "today" : n + "d"}</span>`; };
   const nPick = pickCount(own), uPick = pickUnits(own);
-  const head = `<div class="ph"><span><b>ShipStation orders</b> <span class="note">${mode === "start" ? "· tick the orders you're queuing" : "· tick the orders you're packing"}${nPick ? ` · <b style="color:var(--ink)">${fmtNum(nPick)} picked, ${fmtNum(uPick)} units</b>` : ""}</span></span>
-    <span class="row" style="gap:8px"><input type="search" id="pks-${esc(scope)}" data-pick-search="${esc(scope)}" value="${esc(pickSearch[scope] || "")}" placeholder="Search order, item, SKU" style="width:200px" aria-label="Search orders">
+  const head = `<div class="ph"><span><b>ShipStation orders</b> <span class="note">${mode === "start" ? "· tick the orders you're queuing" : "· tick the orders you're packing"}${nPick ? ` · <b style="color:var(--ink)">${fmtNum(nPick)} picked, ${fmtNum(uPick)} unit${uPick === 1 ? "" : "s"}</b>` : ""}</span></span>
+    <span class="row" style="gap:8px"><input type="search" id="pks-${esc(scope)}" data-pick-search="${esc(scope)}" value="${esc(pickSearch[scope] || "")}" placeholder="Search order #, store, item" style="width:200px" aria-label="Search orders">
     <button type="button" class="link" data-pick-all="${esc(scope)}">Tick all shown</button>${nPick ? `<button type="button" class="link" data-pick-clear="${esc(scope)}">Clear</button>` : ""}
     <button type="button" class="link" data-pick-refresh="1" ${ssBusy ? "disabled" : ""}>${ssBusy ? "Checking…" : "Refresh"}</button></span></div>`;
   const rows = shown.map(o => {
     const on = own[o.n] != null;
-    const items = o.items.map(i => `${fmtNum(i.q)} × ${i.name}${i.sku ? ` (${i.sku})` : ""}`).join("; ");
     return `<label class="po${on ? " sel" : ""}"><input type="checkbox" data-pick="${esc(scope)}" data-n="${esc(o.n)}" data-u="${o.units}" ${on ? "checked" : ""} aria-label="Order ${esc(o.n)}">
-      <span class="on">#${esc(o.n)}</span><span>${esc(o.store || "")}${mode === "ship" && o.started ? ` <span class="pill good">started</span>` : ""}${o.gone ? ` <span class="pill">no longer awaiting</span>` : ""}<br><span class="it">${esc(items)}</span></span>
-      <span style="text-align:right;white-space:nowrap">${age(o.d)}<br><span class="note">${fmtNum(o.units)} unit${o.units === 1 ? "" : "s"}</span></span></label>`;
+      <span class="on">#${esc(o.n)}</span><span>${esc(o.store || "")}${mode === "ship" && o.started ? ` <span class="pill good">started</span>` : ""}${o.gone ? ` <span class="pill">no longer awaiting</span>` : ""}</span>
+      <span class="pu">${fmtNum(o.units)} unit${o.units === 1 ? "" : "s"}</span><span style="text-align:right">${age(o.d)}</span></label>`;
   }).join("");
   const empty = !all.length ? `<div class="empty" style="padding:8px">${ssData ? (mode === "start" ? "No ShipStation orders waiting for this product." : "No ShipStation orders to pack for this product.") : "ShipStation hasn't been imported yet."} Email and other orders go in the units below.</div>` : !shown.length ? `<div class="empty" style="padding:8px">No orders match.</div>` : "";
   return `<div class="picker" data-pick-scope="${esc(scope)}">${head}<div class="plist">${rows}${empty}</div>
     <span class="note">${mode === "start" ? "Units and distributors fill in from the orders ticked. Add email or other orders to the units by hand." : "Units and orders fill in from the orders ticked. Add email or other orders by hand."}</span></div>`;
 }
-function renderFormPicker(){
+// redraws keep each order list where it was scrolled (ticking a box redraws it)
+function keepPickScroll(fn){
+  const at = {}; document.querySelectorAll(".picker[data-pick-scope] .plist").forEach(l => { at[l.closest(".picker").dataset.pickScope] = l.scrollTop; });
+  fn();
+  document.querySelectorAll(".picker[data-pick-scope] .plist").forEach(l => { const v = at[l.closest(".picker").dataset.pickScope]; if (v) l.scrollTop = v; });
+}
+function renderFormPicker(){ keepPickScroll(renderFormPicker_); }
+function renderFormPicker_(){
   const w = $("#fPickWrap"); if (!w) return;
   const pid = $("#fProd").value, sid = $("#fStep").value, mode = pickMode(pid, sid);
   w.hidden = !mode || (!ssData && !pickCount(formPicks));
