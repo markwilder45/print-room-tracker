@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 15;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step
+const SCRIPT_VERSION = 16;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -292,8 +292,8 @@ function emailReport_(r) {
     }
     if (res.steps.length) {
       html += h3('Done by step') + tbl + th('Product') + th('Step') + thn('Done') + thn('Hours') + '</tr>';
-      res.steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step)) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(x.hours == null ? '—' : hrs_(x.hours)) + '</tr>'; });
-      html += '</table><p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">Hours are the time logged on that step.</p>';
+      res.steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step)) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(hrs_(x.earned)) + '</tr>'; });
+      html += '</table><p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">Hours are what the work done takes at the Setup target rate, the same way Hours by step is worked out. Maintenance and clean-up count at the time logged.</p>';
     }
     if (res.unrated.length) html += '<p style="font:13px Arial,sans-serif;color:' + muted + ';margin:8px 0">No target yet, so not counted: ' + res.unrated.map(u => esc_(u.product) + ' · ' + esc_(u.step) + (u.units ? ' (' + num_(u.units) + ')' : '')).join(', ') + '.</p>';
     html += h2("Today's forecast · " + esc_(label));
