@@ -15,10 +15,10 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 12;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store
+const SCRIPT_VERSION = 13;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
-const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders'];
+const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
 const SEED_CONFIG = {"version": 1, "employees": [], "distributors": ["Grove", "Amazon FBA", "Direct / Retail"], "printers": [{"name": "Printer 1", "hoursPerDay": 8}], "productiveHoursPerPerson": 6.5, "workdaysPerWeek": 5, "products": [{"id": "poster", "name": "Posters", "color": 0, "completeStep": "ship", "askDistributor": false, "steps": [{"id": "prep", "name": "Image file prep & queue", "kind": "labor", "est": 30, "share": 1}, {"id": "label", "name": "Print invoice / label", "kind": "labor", "est": 30, "share": 1}, {"id": "print", "name": "Print run", "kind": "machine", "est": null, "share": 1}, {"id": "trim", "name": "Cut & trim", "kind": "labor", "est": 45, "share": 1}, {"id": "roll", "name": "Rolling", "kind": "labor", "est": 30, "share": 1}, {"id": "tube", "name": "Tubing", "kind": "labor", "est": 40, "share": 1}, {"id": "ship", "name": "Pack & ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "vinyl", "name": "Vinyl / Decals", "color": 1, "completeStep": "ship", "askDistributor": false, "steps": [{"id": "prep", "name": "Image file prep & queue", "kind": "labor", "est": 30, "share": 1}, {"id": "label", "name": "Print invoice / label", "kind": "labor", "est": 30, "share": 1}, {"id": "print", "name": "Print run", "kind": "machine", "est": null, "share": 1}, {"id": "trim", "name": "Cut & trim", "kind": "labor", "est": 45, "share": 1}, {"id": "weed", "name": "Weeding (peel excess)", "kind": "labor", "est": 20, "share": 1}, {"id": "roll", "name": "Rolling", "kind": "labor", "est": 30, "share": 1}, {"id": "tube", "name": "Tubing", "kind": "labor", "est": 40, "share": 1}, {"id": "ship", "name": "Pack & ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "canvas", "name": "Canvas", "color": 2, "completeStep": "ship", "askDistributor": false, "steps": [{"id": "prep", "name": "Image file prep & queue", "kind": "labor", "est": 30, "share": 1}, {"id": "label", "name": "Print invoice / label", "kind": "labor", "est": 30, "share": 1}, {"id": "print", "name": "Print run", "kind": "machine", "est": null, "share": 1}, {"id": "trim", "name": "Cut & trim", "kind": "labor", "est": 45, "share": 1}, {"id": "frames", "name": "Cut / build frames", "kind": "labor", "est": 10, "share": 1}, {"id": "stretch", "name": "Stretch canvas", "kind": "labor", "est": 20, "share": 1}, {"id": "foam", "name": "Foam canvases", "kind": "labor", "est": 90, "share": 1}, {"id": "boxes", "name": "Build boxes", "kind": "labor", "est": 6, "share": 1}, {"id": "pack", "name": "Package canvas (box already built)", "kind": "labor", "est": 50, "share": 1}, {"id": "ship", "name": "Ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "wrap_single", "name": "Wrapping Paper \u2013 Singles", "color": 3, "completeStep": "ship", "askDistributor": true, "steps": [{"id": "prep", "name": "Image file prep & queue", "kind": "labor", "est": 30, "share": 1}, {"id": "label", "name": "Print invoice / label", "kind": "labor", "est": 30, "share": 1}, {"id": "print", "name": "Print run", "kind": "machine", "est": null, "share": 1}, {"id": "trim", "name": "Cut & trim", "kind": "labor", "est": 42, "share": 1}, {"id": "rolltube", "name": "Roll & tube", "kind": "labor", "est": 24, "share": 1}, {"id": "sticker", "name": "Sticker", "kind": "labor", "est": null, "share": 1}, {"id": "ship", "name": "Pack & ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "wrap_bulk", "name": "Wrapping Paper \u2013 Bulk", "color": 4, "completeStep": "ship", "askDistributor": true, "defaultDistributor": "Grove", "steps": [{"id": "prep", "name": "Image file prep & queue", "kind": "labor", "est": 30, "share": 1}, {"id": "label", "name": "Print invoice / label", "kind": "labor", "est": 30, "share": 1}, {"id": "print", "name": "Print run", "kind": "machine", "est": null, "share": 1}, {"id": "trim", "name": "Cut & trim", "kind": "labor", "est": 42, "share": 1}, {"id": "rolltube", "name": "Roll & tube", "kind": "labor", "est": 24, "share": 1}, {"id": "sticker", "name": "Sticker", "kind": "labor", "est": null, "share": 1}, {"id": "ship", "name": "Pack & ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "ribbon", "name": "Ribbons", "color": 5, "completeStep": "package", "askDistributor": true, "defaultDistributor": "Grove", "steps": [{"id": "upc", "name": "UPC sticker", "kind": "labor", "est": null, "share": 1}, {"id": "package", "name": "Package", "kind": "labor", "est": null, "share": 1}]}, {"id": "photo", "name": "Photos (ScanCafe prints)", "color": 6, "completeStep": "ship", "askDistributor": false, "steps": [{"id": "pack", "name": "Pack", "kind": "labor", "est": null, "share": 1}, {"id": "ship", "name": "Ship", "kind": "labor", "est": null, "share": 1}]}, {"id": "general", "name": "General / overhead", "color": 7, "overhead": true, "completeStep": null, "askDistributor": false, "steps": [{"id": "maint", "name": "Machine maintenance", "kind": "labor", "perDay": 0.5}, {"id": "clean", "name": "Work space clean up", "kind": "labor", "perDay": 0.3}]}]};
 
 function doGet(e) { return handle_(e.parameter || {}); }
@@ -35,7 +35,7 @@ function handle_(req) {
       case 'load':       return json_(load_(req.since));
       case 'changes':    return json_(changes_(Number(req.after) || 0));
       case 'upsert':     return json_(withLock_(() => upsert_(req.entry)));
-      case 'stop':       return json_(withLock_(() => stop_(req.id, Number(req.end), req.qty, req.orders)));
+      case 'stop':       return json_(withLock_(() => stop_(req.id, Number(req.end), req.qty, req.orders, req.picks)));
       case 'delete':     return json_(withLock_(() => patch_(req.id, { deleted: true })));
       case 'pause':      return json_(withLock_(() => pause_(req.id, Number(req.at))));
       case 'resume':     return json_(withLock_(() => resume_(req.id, Number(req.at))));
@@ -104,7 +104,8 @@ function rowToEntry_(r) {
   e.orders = e.orders === '' || e.orders == null ? null : Number(e.orders);
   e.qty = e.qty === '' ? null : Number(e.qty);
   e.deleted = e.deleted === true || e.deleted === 'TRUE';
-  ['employee','distributor','printer','note'].forEach(k => { if (e[k] === '') e[k] = null; });
+  ['employee','distributor','printer','note','picks'].forEach(k => { if (e[k] === '') e[k] = null; });
+  if (e.picks != null) e.picks = String(e.picks);
   delete e.startLocal; delete e.endLocal; delete e.minutes;
   return e;
 }
@@ -148,6 +149,7 @@ function upsert_(entry) {
   e.updatedAt = now;
   e.deleted = false;
   e.note = e.note ? String(e.note).slice(0, 200) : '';
+  e.picks = picks_(e.picks);
   const row = findRow_(e.id);
   if (row) sh.getRange(row, 1, 1, ENTRY_COLS.length).setValues([rowFor_(e)]);
   else sh.appendRow(rowFor_(e));
@@ -163,11 +165,20 @@ function patch_(id, fields) {
   return { ok: true, entry: e };
 }
 
-function stop_(id, end, qty, orders) {
+// ShipStation orders picked on an entry: {"orderNumber": units, ...}, kept as JSON text in the picks column.
+function picks_(v) {
+  if (v == null || v === '') return null;
+  let o = v; if (typeof o === 'string') { try { o = JSON.parse(o); } catch (err) { return null; } }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const out = {}; Object.keys(o).slice(0, 400).forEach(k => { const n = Number(o[k]); if (String(k).length <= 40 && isFinite(n) && n >= 0) out[String(k)] = n; });
+  return Object.keys(out).length ? JSON.stringify(out) : null;
+}
+function stop_(id, end, qty, orders, picks) {
   const row = findRow_(id); if (!row) throw new Error('That entry no longer exists');
   const e = rowToEntry_(entriesSheet_().getRange(row, 1, 1, ENTRY_COLS.length).getValues()[0]);
   const fields = { end: end, qty: qty === '' || qty == null ? '' : Number(qty) };
   if (orders !== undefined && orders !== '' && orders != null) fields.orders = Math.max(0, Math.round(Number(orders) || 0));
+  if (picks !== undefined) fields.picks = picks_(picks);
   if (e.pausedAt) { fields.pausedMs = e.pausedMs + Math.max(0, end - e.pausedAt); fields.pausedAt = null; }  // stopped while paused
   return patch_(id, fields);
 }
@@ -274,6 +285,11 @@ function emailReport_(r) {
       res.carry.forEach(c => { html += '<tr>' + td(esc_(c.name)) + tdn('<b>' + num_(c.open) + '</b>') + (anyWait ? td(esc_(c.waiting || '—')) + tdn(c.hours ? hrs_(c.hours) : '—') : '') + td(c.note ? esc_(c.note) : '<span style="color:' + muted + '">—</span>') + '</tr>'; });
       html += '</table>';
     }
+    if (res.stuck.length) {
+      html += h3('Started, not shipped (2+ days)') + tbl + th('Order') + th('Product') + thn('Units') + th('Started') + thn('Days') + '</tr>';
+      res.stuck.forEach(t => { html += '<tr>' + td(esc_(t.order)) + td(esc_(t.product)) + tdn(num_(t.units)) + td(esc_(t.started)) + tdn('<b style="color:' + (t.days >= 3 ? bad : '#a86300') + '">' + num_(t.days) + '</b>') + '</tr>'; });
+      html += '</table>';
+    }
     if (res.steps.length) {
       html += h3('Units done vs expected') + tbl + th('Product') + th('Step') + thn('Done') + thn('Expected') + thn('Pace') + '</tr>';
       res.steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step)) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(x.expected == null ? '—' : num_(x.expected, 1)) + tdn(x.expected ? pctCell(x.units / x.expected) : '—') + '</tr>'; });
@@ -316,6 +332,7 @@ function emailReport_(r) {
     if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—') + ', ' + pct_(t.worked ? t.earned / t.worked : null) + ' of target').join('\n') + '\n';
     if (res.products.length) text += 'Shipped\n' + res.products.map(p => '  ' + p.name + ': ' + num_(p.finished) + ' units' + (p.orders != null ? ' in ' + num_(p.orders) + (p.orders === 1 ? ' order' : ' orders') : '') + (p.started != null ? ', ' + num_(p.started) + ' started' : '') + (p.planned != null ? ' (' + num_(p.planned) + ' planned)' : '') + (p.ssUnits != null ? ' · ShipStation ' + num_(p.ssUnits) + ' units' + (p.ssOrders != null ? ' / ' + num_(p.ssOrders) + ' orders' : '') : '')).join('\n') + '\n';
     if (res.notStarted.length) text += res.notStarted.map(x => 'PLANNED BUT NOT LOGGED: ' + num_(x.planned) + ' ' + x.name + ' planned, ' + num_(x.started) + ' logged at ' + x.step).join('\n') + '\n';
+    if (res.stuck.length) text += 'Started, not shipped (2+ days)\n' + res.stuck.map(t => '  #' + t.order + ' ' + t.product + ', ' + num_(t.units) + ' units, started ' + t.started + ' (' + num_(t.days) + ' days)').join('\n') + '\n';
     if (res.carry.length) text += 'Carried over\n' + res.carry.map(c => '  ' + c.name + ': ' + num_(c.open) + ' open' + (c.waiting ? ', waiting at ' + c.waiting : '') + (c.note ? ' · ' + c.note : '')).join('\n') + '\n';
     text += '\nTODAY · ' + label + '\n';
   }
@@ -355,9 +372,10 @@ function parseResults_(x) {
   const steps = (Array.isArray(x.steps) ? x.steps : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: s.units == null ? null : n(s.units), expected: opt(s.expected), earned: n(s.earned) })).filter(s => s.earned > 0);
   const notStarted = (Array.isArray(x.notStarted) ? x.notStarted : []).slice(0, 20).map(t => ({ name: str_(t.name, 60), planned: n(t.planned), started: n(t.started), step: str_(t.step, 60) || 'the first step' })).filter(t => t.name && t.planned > 0);
   const carry = (Array.isArray(x.carry) ? x.carry : []).slice(0, 30).map(c => ({ name: str_(c.name, 60), open: n(c.open), note: str_(c.note, 200), waiting: str_(c.waiting, 160), hours: n(c.hours) })).filter(c => c.name && c.open > 0);
+  const stuck = (Array.isArray(x.stuck) ? x.stuck : []).slice(0, 40).map(t => ({ product: str_(t.product, 60), order: str_(t.order, 40), started: str_(t.started, 20), days: n(t.days), units: n(t.units) })).filter(t => t.order);
   const unrated = (Array.isArray(x.unrated) ? x.unrated : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: n(s.units) }));
   const worked = n(x.worked), earned = n(x.earned), logged = n(x.logged);
-  return { label: str_(x.label, 60), goal: goal, worked: worked, earned: earned, logged: logged, productivity: worked > 0 ? earned / worked : null, techs: techs, products: products, steps: steps, unrated: unrated, carry: carry, notStarted: notStarted };
+  return { label: str_(x.label, 60), goal: goal, worked: worked, earned: earned, logged: logged, productivity: worked > 0 ? earned / worked : null, techs: techs, products: products, steps: steps, unrated: unrated, carry: carry, notStarted: notStarted, stuck: stuck };
 }
 
 // The planned units from the last day report sent for a given date, so the next day's report can compare plan to actual.
@@ -486,15 +504,15 @@ function importShipStation_() {
       ps = Number(r.pages) || 1;
       (r.shipments || []).forEach(sh => {
         if (sh.voided) return;
-        const day = String(sh.shipDate || '').slice(0, 10), seen = {};
+        const day = String(sh.shipDate || '').slice(0, 10), seen = {}, num = String(sh.orderNumber || '');
         if (!day) return;
         (sh.shipmentItems || []).forEach(it => {
           if (!(Number(it.quantity) > 0)) return;
           const c = ssClassify_(it.sku, it.name, overrides);
           if (!c || c.skip || !known[c.id]) return;
-          const d = shipped[day] || (shipped[day] = {}), a = d[c.id] || (d[c.id] = { orders: 0, units: 0 });
+          const d = shipped[day] || (shipped[day] = {}), a = d[c.id] || (d[c.id] = { orders: 0, units: 0, ids: [] });
           a.units += Number(it.quantity) * c.mult;
-          if (!seen[c.id]) { seen[c.id] = 1; a.orders++; }
+          if (!seen[c.id]) { seen[c.id] = 1; a.orders++; if (num && a.ids.length < 400) a.ids.push(num); }
         });
       });
       p++;
@@ -512,31 +530,50 @@ function importShipStation_() {
   sh.getRange('A2').setValue(JSON.stringify(summary));
   const head = ['orderNumber', 'orderDate', 'store', 'distributor', 'sku', 'name', 'quantity', 'product', 'units'];
   sh.getRange(4, 1, 1, head.length).setValues([head]).setFontWeight('bold');
-  if (lines.length) sh.getRange(5, 1, lines.length, head.length).setValues(lines);
+  if (lines.length) { sh.getRange(5, 1, lines.length, 2).setNumberFormat('@'); sh.getRange(5, 5, lines.length, 1).setNumberFormat('@'); sh.getRange(5, 1, lines.length, head.length).setValues(lines); }
   return summary;
 }
 
 function ssStatus_() {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ShipStation');
   if (!sh) return { ok: true, summary: null };
-  try { return { ok: true, summary: JSON.parse(sh.getRange('A2').getValue() || 'null') }; } catch (e) { return { ok: true, summary: null }; }
+  let summary = null;
+  try { summary = JSON.parse(sh.getRange('A2').getValue() || 'null'); } catch (e) { return { ok: true, summary: null }; }
+  if (summary && sh.getLastRow() >= 5) summary.lines = ssLines_(sh);
+  return { ok: true, summary: summary };
+}
+// order lines from the ShipStation tab: [orderNumber, orderDate, store, distributor, sku, name, quantity, product, units]
+function ssLines_(sh) {
+  return sh.getRange(5, 1, sh.getLastRow() - 4, 9).getValues().filter(r => r[0] !== '').map(r => {
+    const d = r[1] instanceof Date ? Utilities.formatDate(r[1], Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(r[1]);
+    return [String(r[0]), d, String(r[2]), String(r[3]), String(r[4]), String(r[5]), Number(r[6]) || 0, String(r[7]), Number(r[8]) || 0];
+  });
 }
 function ssRefresh_() {
   const cur = ssStatus_().summary;
   if (cur && Date.now() - (Number(cur.fetchedAt) || 0) < SS_MIN_REFRESH_MS && getConfig_().configUpdatedAt < Number(cur.fetchedAt)) return { ok: true, summary: cur, cached: true };
   const lock = LockService.getDocumentLock(); lock.waitLock(60000);   // not the entries lock, so saving keeps working meanwhile
-  try { return { ok: true, summary: importShipStation_() }; } finally { lock.releaseLock(); }
+  try { importShipStation_(); } finally { lock.releaseLock(); }
+  return ssStatus_();
 }
 
-/** Runs every morning once installShipStationSchedule has been run. */
-function shipStationDaily() { importShipStation_(); }
+const SS_FIRST_HOUR = 6, SS_LAST_HOUR = 17;   // hourly imports run from 6 AM through 5 PM, sheet time zone
 
-/** Run once from the editor: imports now (approve the permissions it asks for) and schedules the import daily at 6 AM. */
+/** Runs every hour once installShipStationSchedule has been run; imports only during the workday. */
+function shipStationHourly() {
+  const h = Number(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'H'));
+  if (h < SS_FIRST_HOUR || h > SS_LAST_HOUR) return;
+  const lock = LockService.getDocumentLock(); if (!lock.tryLock(30000)) return;
+  try { importShipStation_(); } finally { lock.releaseLock(); }
+}
+function shipStationDaily() { shipStationHourly(); }   // left for the older daily trigger; it's removed when the schedule is installed again
+
+/** Run once from the editor: imports now (approve the permissions it asks for) and schedules the import hourly, 6 AM to 5 PM. */
 function installShipStationSchedule() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'shipStationDaily').forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('shipStationDaily').timeBased().everyDays(1).atHour(6).create();
+  ScriptApp.getProjectTriggers().filter(t => ['shipStationDaily', 'shipStationHourly'].indexOf(t.getHandlerFunction()) >= 0).forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('shipStationHourly').timeBased().everyHours(1).create();
   const s = importShipStation_();
-  Logger.log('Imported ' + s.orders + ' orders awaiting shipment from ' + s.stores.length + ' stores. Daily import set for 6 AM.');
+  Logger.log('Imported ' + s.orders + ' orders awaiting shipment from ' + s.stores.length + ' stores. Import set for every hour, ' + SS_FIRST_HOUR + ' AM to ' + (SS_LAST_HOUR - 12) + ' PM.');
 }
 
 /** Run once from the editor after pasting this version, to allow the script to send email as you. */

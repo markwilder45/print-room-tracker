@@ -79,6 +79,15 @@ select{text-overflow:ellipsis}
 .splitrow input[type=number]{text-align:right}
 .splittotal{font:600 13px var(--mono);color:var(--muted)}
 .timer .splits{grid-column:1/-1;width:100%}
+.picker{text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--ink);display:grid;gap:8px;border:1px solid var(--line);border-radius:var(--r);padding:10px;background:var(--surface);width:100%}
+.picker .ph{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.picker .plist{max-height:300px;overflow:auto;display:grid;border-top:1px solid var(--line)}
+.picker .po{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;gap:4px 10px;align-items:start;padding:8px 2px;border-bottom:1px solid var(--line);cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;font-size:14px;color:var(--ink)}
+.picker .po input{width:auto;margin-top:3px}
+.picker .po .on{font-family:var(--mono);font-size:13px;white-space:nowrap}
+.picker .po .it{color:var(--muted);font-size:13px}
+.picker .po.sel{background:var(--chip)}
+.timer .pickwrap{grid-column:1/-1;display:grid;gap:6px;width:100%}
 .timer .splits select,.timer .splits input{padding:6px 8px;font-size:14px}
 input[readonly]{background:var(--chip);color:var(--muted)}
 input,select,textarea{font:400 15px var(--body);color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:8px 10px;min-width:0;width:100%;box-sizing:border-box}
@@ -223,6 +232,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
                 <select id="fStep"></select>
               </label>
             </div>
+            <div class="f" id="fPickWrap" style="grid-column:1/-1" hidden></div>
             <div class="f" id="fDistWrap" style="grid-column:1/-1" hidden>
               <span>Distributors <span class="optional">(optional)</span></span>
               <div id="fSplits"></div>
@@ -249,7 +259,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
               <input id="fPaused" type="number" min="0" step="1" inputmode="numeric" placeholder="0">
             </label>
             <label class="f" style="grid-column:1/-1">Note
-              <input id="fNote" type="text" maxlength="200" placeholder="Optional: order #, SKU, issue">
+              <input id="fNote" type="text" maxlength="200" placeholder="Optional: email order #, issue">
             </label>
           </form>
           <div id="overlapWarn" class="banner warn" hidden></div>
@@ -376,6 +386,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
         <div class="section" id="carrySection">
           <div class="head"><h3>Carried over</h3><span class="note" id="carryNote"></span></div>
           <div class="tablewrap"><table id="resCarry"></table></div>
+          <div id="resStuck"></div>
         </div>
         <div class="section"><h3>Units done vs expected</h3><div class="tablewrap"><table id="resSteps"></table></div><p class="note">Expected is what the target rate would produce in the time logged on that step.</p><p class="note" id="resUnrated"></p></div>
       </div>
@@ -435,7 +446,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
             <label class="f">Productive hours per person per day<input id="setHrs" type="number" min="1" max="12" step="0.25"></label>
             <label class="f">Workdays per week<input id="setDays" type="number" min="1" max="7" step="1"></label>
             <label class="f">Productivity goal (%)<input id="setGoal" type="number" min="50" max="150" step="1"></label>
-            <label class="f">Count carry-over from<input id="setCarry" type="date"></label>
+            <label class="f">Count carry-over from<input id="setCarry" type="date"><span class="note" id="setCarryNote" style="text-transform:none;letter-spacing:0;font-weight:400"></span></label>
           </div>
           <p class="note">Productive hours leave out breaks and meetings. Forecast staffing divides labor hours by this number.</p>
         </div>
@@ -677,10 +688,10 @@ function syncFormFields(){
   $("#fEmpWrap").firstChild.textContent = machine ? "Queued by " : "Employee ";
   $("#fOrdersWrap").hidden = !isShipStep(p?.id, s?.id);
   delete $("#fOrders").dataset.touched; $("#fOrders").value = ordersFollowUnits(p?.id, s?.id) ? ($("#fQty").value || "") : 1; syncOrdersBox();
-  renderFormSplits();
+  renderFormSplits(); renderFormPicker();
 }
-$("#fProd").addEventListener("change", () => { formSplits = defaultSplits(prod($("#fProd").value)); fillSteps(""); });
-$("#fStep").addEventListener("change", () => { const pid = $("#fProd").value; formSplits = isFirstStep(pid, $("#fStep").value) ? defaultSplits(prod(pid)) : []; syncFormFields(); });
+$("#fProd").addEventListener("change", () => { formSplits = defaultSplits(prod($("#fProd").value)); formPicks = {}; fillSteps(""); });
+$("#fStep").addEventListener("change", () => { const pid = $("#fProd").value; formSplits = isFirstStep(pid, $("#fStep").value) ? defaultSplits(prod(pid)) : []; formPicks = {}; syncFormFields(); });
 $("#fEmp").addEventListener("change", () => store.set("prt.emp", $("#fEmp").value));
 function syncOrdersBox(){
   const follow = ordersFollowUnits($("#fProd").value, $("#fStep").value);
@@ -707,7 +718,8 @@ function readForm(){
     distributor: p && !p.overhead && isFirstStep(pid, sid) ? encodeSplits(formSplits) : null,
     printer: (s?.kind==="machine" || s?.askPrinter) ? ($("#fPrinter").value || null) : null,
     orders: isShipStep(pid, sid) ? (Math.max(0, Math.round(Number($("#fOrders").value) || 0)) || (ordersFollowUnits(pid, sid) ? Math.max(1, Number($("#fQty").value) || 0) : 1)) : null,
-    note: $("#fNote").value.trim() || null };
+    note: $("#fNote").value.trim() || null,
+    picks: pickMode(pid, sid) && Object.keys(formPicks).length ? JSON.stringify(formPicks) : null };
 }
 function formMsg(t, bad){ const m=$("#formMsg"); m.textContent=t; m.style.color = bad ? "var(--bad)" : ""; }
 function openTimers(){ return allEntries().filter(e => !e.end).sort((a,b)=>a.start-b.start); }
@@ -741,7 +753,7 @@ $("#btnStart").addEventListener("click", async () => {
   try {
     await writeEntry({ ...f, date: ymd(new Date(now)), start: now, end: null, createdAt: now });
     formMsg(""); $("#fQty").value=""; $("#fNote").value=""; delete $("#fOrders").dataset.touched; $("#fOrders").value = 1; syncOrdersBox();
-    formSplits = defaultSplits(prod(f.productId)); renderFormSplits();
+    formSplits = defaultSplits(prod(f.productId)); formPicks = {}; renderFormSplits(); renderFormPicker();
     toast("Timer started");
   } catch(err) { formMsg("Couldn't start: " + err.message, true); }
 });
@@ -766,17 +778,17 @@ $("#btnSave").addEventListener("click", async () => {
     await writeEntry(entry, editing?.id);
     toast(editing ? "Entry updated" : "Entry saved");
     endEdit(); $("#fQty").value=""; $("#fNote").value=""; $("#fPaused").value=""; delete $("#fOrders").dataset.touched; $("#fOrders").value = 1; syncOrdersBox(); formMsg("");
-    formSplits = defaultSplits(prod(f.productId)); renderFormSplits();
+    formSplits = defaultSplits(prod(f.productId)); formPicks = {}; renderFormSplits(); renderFormPicker();
   } catch(err) { formMsg("Couldn't save: " + err.message, true); }
 });
-function endEdit(){ editing=null; $("#btnCancelEdit").hidden=true; if (step($("#fProd").value, $("#fStep").value)?.kind === "machine") fillSteps(""); setMode("live"); formSplits = defaultSplits(prod($("#fProd").value)); $("#fQty").readOnly=false; renderFormSplits(); }
+function endEdit(){ editing=null; formPicks = {}; $("#btnCancelEdit").hidden=true; if (step($("#fProd").value, $("#fStep").value)?.kind === "machine") fillSteps(""); setMode("live"); formSplits = defaultSplits(prod($("#fProd").value)); $("#fQty").readOnly=false; renderFormSplits(); }
 $("#btnCancelEdit").addEventListener("click", endEdit);
 
 function beginEdit(e){
   editing = {id:e.id};
   $("#fProd").value = e.productId; fillSteps(e.stepId);
   $("#fEmp").value = e.employee || ""; $("#fQty").value = e.qty ?? ""; $("#fNote").value = e.note || "";
-  formSplits = decodeSplits(e).map(r => ({...r})); renderFormSplits();
+  formSplits = decodeSplits(e).map(r => ({...r})); formPicks = { ...(parsePicks(e) || {}) }; renderFormSplits(); renderFormPicker();
   if (e.printer) $("#fPrinter").value = e.printer;
   $("#fDate").value = e.date; const s=new Date(e.start), en=new Date(e.end);
   $("#fStart").value = `${pad(s.getHours())}:${pad(s.getMinutes())}`; $("#fEnd").value = `${pad(en.getHours())}:${pad(en.getMinutes())}`;
@@ -791,7 +803,7 @@ function renderTimers(fresh){
   const focusId = document.activeElement?.id;
   paintTimers();
   for (const [id,v] of Object.entries(typed)) { const el=document.getElementById(id); if (el && document.activeElement !== el) el.value = v; }
-  if (focusId && (focusId.startsWith("q-") || focusId.startsWith("sp-"))) document.getElementById(focusId)?.focus();
+  if (focusId && (focusId.startsWith("q-") || focusId.startsWith("sp-") || focusId.startsWith("pks-"))) { const el = document.getElementById(focusId); if (el) { el.focus(); if (el.setSelectionRange && el.type === "search") el.setSelectionRange(el.value.length, el.value.length); } }
 }
 const armedResume = new Set();
 function paintTimers(){
@@ -807,6 +819,7 @@ function paintTimers(){
       <div class="what">${paused ? `<span class="pill paused">Paused since ${fmtTime(t.pausedAt)}</span> ` : ""}${esc(p?.name||t.productId)} · ${esc(s?.name||t.stepId)} · since ${fmtTime(t.start)}${t.pausedMs ? ` · ${fmtElapsed(t.pausedMs)} paused` : ""}${machine&&t.employee?` · queued by ${esc(t.employee)}`:""}${!machine&&t.printer?` · ${esc(t.printer)}`:""}</div></div>
       <div class="el" data-tid="${esc(t.id)}" title="Worked time (pauses not counted)">${fmtElapsed(activeMs(t))}</div>
       ${p && !p.overhead && isFirstStep(t.productId, t.stepId) ? splitEditorHTML(t.id, timerRows(t)) : ""}
+      ${timerPickHTML(t)}
       <div class="act">${p && !p.overhead && isFirstStep(t.productId, t.stepId) ? (timerRows(t).length > 1 ? `<span class="splittotal">${fmtNum(splitTotal(timerRows(t)))} units total</span>` : "") : `<input type="number" min="0" step="1" inputmode="numeric" id="q-${esc(t.id)}" placeholder="Units" value="${t.qty ?? ""}" aria-label="Units finished">${isShipStep(t.productId, t.stepId) ? `<span class="note">units in</span><input type="number" min="1" step="1" inputmode="numeric" id="o-${esc(t.id)}" value="${t.orders ?? (ordersFollowUnits(t.productId, t.stepId) ? (t.qty ?? "") : 1)}" placeholder="${ordersFollowUnits(t.productId, t.stepId) ? "= units" : "1"}" data-follow="${ordersFollowUnits(t.productId, t.stepId) ? "1" : ""}" style="width:70px" aria-label="Orders"><span class="note">order(s)</span>` : ""}`}
         <button class="b small" type="button" data-pause="${esc(t.id)}">${paused ? (armedResume.has(t.id) ? "Resume anyway?" : "Resume") : "Pause"}</button>
         <button class="b primary small" type="button" data-stop="${esc(t.id)}">Stop &amp; save</button>
@@ -861,8 +874,9 @@ $("#timers").addEventListener("click", async ev => {
 
 // Split editor events: the form keeps its rows locally; a running timer saves its rows to the sheet.
 const timerSaves = new Map();   // timer id -> promise chain, so edits to one timer save in order
-function saveTimerSplits(t, rows){
+function saveTimerSplits(t, rows, picks){
   const next = { ...t, distributor: encodeSplits(rows), qty: rows.some(r => r.qty != null) ? splitTotal(rows) : null };
+  if (picks !== undefined) next.picks = Object.keys(picks).length ? JSON.stringify(picks) : null;
   // keep empty lines on screen while they're being filled in
   next._draftRows = rows;
   entries.set(t.id, next); renderTimers(true);
@@ -922,7 +936,7 @@ function renderLog(){
       <td>${e.kind==="machine" ? `<span class="pill machine">${esc(e.printer||"printer")}</span>` : esc(e.employee)}</td>
       <td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p?.name||e.productId)}</td>
       <td>${CLEAR[e.stepId] ? `<span class="pill">Cleared</span> ${esc(CLEAR[e.stepId])}` : esc(s?.name||e.stepId)}</td><td class="n">${fmtNum(e.qty)}</td><td class="n">${ordersOf(e) != null ? fmtNum(ordersOf(e)) : `<span class="note">—</span>`}</td><td class="n">${fmtNum(h*60)}</td><td class="n">${rate?fmtNum(rate,1):"—"}</td>
-      <td class="note">${esc([e.kind!=="machine" ? e.printer : null, splitText(e), CLEAR[e.stepId] ? null : e.note].filter(Boolean).join(" · "))}</td>
+      <td class="note">${esc([e.kind!=="machine" ? e.printer : null, splitText(e), pickText(e), CLEAR[e.stepId] ? null : e.note].filter(Boolean).join(" · "))}</td>
       <td style="white-space:nowrap">${CLEAR[e.stepId] ? "" : `<button class="link" data-edit="${esc(e.id)}">Edit</button>`}<button class="link" data-del="${esc(e.id)}" style="color:var(--bad)">Delete</button></td></tr>`; }).join("") + `</tbody>`;
   const lab = rows.filter(e=>e.kind==="labor").reduce((a,e)=>a+hoursOf(e),0), mac = rows.filter(e=>e.kind==="machine").reduce((a,e)=>a+hoursOf(e),0);
   $("#logSummary").textContent = `${rows.length} entries · ${fmtH(lab)} labor hours · ${fmtH(mac)} printer hours`;
@@ -1224,17 +1238,28 @@ function wipStages(p){
 }
 function computeCarry(date){
   const from = config?.carryStart; if (!from || date < from) return [];
-  const out = [];
+  const out = [], cut = Number(config?.carryStartAt) || 0, PI = scriptVersion >= 13 ? pickIndex() : null;
   for (const p of products()) {
     if (p.overhead || !p.completeStep || !p.steps[0] || p.steps[0].id === p.completeStep) continue;
     const first = p.steps[0].id, stages = wipStages(p); if (!stages.length) continue;
-    const byDay = {};
+    const byDay = {}, day = k => byDay[k] ||= { started: 0, done: {}, clear: 0, closed: 0, loosePack: 0 };
     for (const e of finished()) {
-      if (e.productId !== p.id || e.date < from || e.date > date) continue;
-      const d = byDay[e.date] ||= { started: 0, done: {}, clear: 0 }, q = Number(e.qty) || 0;
+      if (e.productId !== p.id || e.date < from || e.date > date || (cut && e.start < cut)) continue;
+      const d = day(e.date), q = Number(e.qty) || 0;
       if (e.stepId === first) d.started += q;
       else if (CLEAR[e.stepId]) d.clear += q;
       else d.done[e.stepId] = (d.done[e.stepId] || 0) + q;
+      if (e.stepId === p.completeStep) d.loosePack += Math.max(0, q - pickUnits(parsePicks(e)));   // packed units not tied to a picked order
+    }
+    // a picked order whose ShipStation label printed without a Pack & ship pick still leaves the queue that day
+    if (PI) {
+      const ship = ssShipDay(p.id), awaiting = new Set(ssOrders(p.id).map(o => o.n));
+      for (const [n, st] of Object.entries(PI.started[p.id] || {})) {
+        if (st.open || PI.packed[p.id]?.[n]) continue;
+        const cd = closedDay(p.id, n, st, PI, ship, awaiting);
+        if (cd && cd >= from && cd <= date) day(cd).closed += st.units;
+      }
+      for (const d of Object.values(byDay)) d.clear += Math.max(0, d.closed - d.loosePack);
     }
     const wait = stages.map(() => 0);   // wait[i] = units waiting for stages[i]
     for (const day of Object.keys(byDay).sort()) {
@@ -1304,6 +1329,9 @@ function renderResults(){
     R.steps.slice(0, 10).map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.step)}</td><td class="n">${x.units == null ? "—" : fmtNum(x.units)}</td><td class="n">${x.expected == null ? "—" : fmtNum(x.expected, 1)}</td><td class="n">${x.expected ? pctPill(x.units / x.expected) : "—"}</td></tr>`).join("") + `</tbody>`;
   const ns = notStarted(R);
   $("#resPlanWarn").innerHTML = shortList.map(x => `<div class="banner warn">ShipStation shows ${fmtNum(x.ssUnits)} ${esc(x.name)} shipped on ${esc(label)} (${fmtNum(x.ssOrders)} order${x.ssOrders === 1 ? "" : "s"}), but Pack &amp; ship logged ${fmtNum(x.finished)}. If the rest went out, log them, or clear them under Carried over as shipped.</div>`).join("") + ns.map(x => `<div class="banner warn">${fmtNum(x.planned)} ${esc(x.name)} were planned for ${esc(label)}, but ${x.started ? "only " + fmtNum(x.started) : "none"} were logged at ${esc(x.step)}. If they were queued, log them on the Floor log under <b>Past times</b> so they're tracked and carried over.</div>`).join("");
+  const SK = stuckOrders();
+  $("#resStuck").innerHTML = !SK.length ? "" : `<h3 style="margin-top:10px">Started, not shipped (2+ days)</h3><div class="tablewrap"><table><thead><tr><th>Order</th><th>Product</th><th class="n">Units</th><th>Started</th><th class="n">Days</th></tr></thead><tbody>` +
+    SK.map(t => `<tr><td class="mono">#${esc(t.order)}</td><td>${esc(t.product)}</td><td class="n">${fmtNum(t.units)}</td><td>${esc(t.started)}</td><td class="n"><span class="pill ${t.days >= 3 ? "bad" : "warn"}">${t.days} days</span></td></tr>`).join("") + `</tbody></table></div>`;
   $("#resUnrated").textContent = R.unrated.length ? `No target in Setup yet, so these aren't counted: ${R.unrated.map(u => `${u.product} · ${u.step}${u.units ? ` (${fmtNum(u.units)})` : ""}`).join(", ")}.` : "";
   renderCarry();
 }
@@ -1369,6 +1397,7 @@ function resultsForReport(){
     products: R.products.map(x => ({ name: x.name, started: x.started, finished: x.finished, planned: x.planned, orders: x.orders, ssUnits: ssCovers(date) ? (x.ssUnits || 0) : null, ssOrders: ssCovers(date) ? (x.ssOrders || 0) : null })),
     steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned })),
     unrated: R.unrated.slice(0, 12),
+    stuck: stuckOrders(),
     notStarted: notStarted(R).map(x => ({ name: x.name, planned: x.planned, started: x.started, step: x.step })),
     carry: C.map(c => ({ name: scriptVersion >= 8 ? c.name : `${c.name} (waiting at ${waitingText(c)})`, open: c.open, note: notes[c.id] || "",
       waiting: waitingText(c), hours: carryLines(c).reduce((a, l) => a + (l.hours || 0), 0) })) };
@@ -1535,6 +1564,7 @@ function renderSetup(){
   const mails = draft.reportEmails || [];
   $("#mailChips").innerHTML = mails.length ? mails.map((n,i)=>`<span class="chipx">${esc(n)}<button type="button" aria-label="Remove ${esc(n)}" data-rm-mail="${i}">×</button></span>`).join("") : `<span class="note">No one yet.</span>`;
   $("#setHrs").value = draft.productiveHoursPerPerson; $("#setDays").value = draft.workdaysPerWeek; $("#setGoal").value = draft.productivityGoal ?? 95; $("#setCarry").value = draft.carryStart || "";
+  $("#setCarryNote").textContent = draft.carryStartAt && draft.carryStart ? `Counting from ${fmtTime(draft.carryStartAt)} that day; earlier entries that day aren't carried.` : "";
   renderSsSetup();
   if (!renderSetup.opened && draft.products[0]) { openProducts.add(draft.products[0].id); renderSetup.opened = true; }
   $("#prodEditor").innerHTML = draft.products.map((p,pi) => `<details data-prod="${esc(p.id)}" ${openProducts.has(p.id)?"open":""}><summary><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)} <span class="note">· ${p.steps.length} steps</span></summary>
@@ -1625,7 +1655,7 @@ $("#view-setup").addEventListener("input", ev => {
   else if (t.id==="setHrs") { draft.productiveHoursPerPerson = Number(t.value)||6.5; markDirty(); }
   else if (t.id==="setDays") { draft.workdaysPerWeek = Number(t.value)||5; markDirty(); }
   else if (t.id==="setGoal") { draft.productivityGoal = Number(t.value)||95; markDirty(); }
-  else if (t.id==="setCarry") { draft.carryStart = t.value || null; markDirty(); }
+  else if (t.id==="setCarry") { draft.carryStart = t.value || null; delete draft.carryStartAt; markDirty(); renderSetup(); }
 });
 $("#view-setup").addEventListener("click", ev => {
   const d = ev.target.dataset; if (!draft) return;
@@ -1680,6 +1710,7 @@ async function loadShipStation(refresh){
   catch (err) { if (err.message !== "Passcode needed") ssErr = err.message; }
   ssBusy = false;
   if (view === "forecast" && !$("#view-forecast").contains(document.activeElement)) renderForecast(); else renderShipStation();
+  if (view === "log") { renderFormPicker(); renderTimers(); }
   if (view === "setup" && !setupDirty) renderSetup();
 }
 function ssWhen(){
@@ -1692,7 +1723,22 @@ function ssCovers(date){ return !!ssData?.shipped && !!date && date >= ymd(addDa
 function ssShippedFor(date, pid){ const x = ssCovers(date) ? ssData.shipped[date]?.[pid] : null; return x ? { ssUnits: x.units, ssOrders: x.orders } : {}; }
 function ssRows(){ return products().filter(p => !p.overhead && ssData?.awaiting?.[p.id]).map(p => ({ p, ...ssData.awaiting[p.id] })); }
 // units already started (carried over from yesterday) are in ShipStation too, so they're taken off the new work
-function ssOpenFor(pid){ const date = $("#resDate").value; return date ? (computeCarry(date).find(c => c.id === pid)?.open || 0) : 0; }
+// picked at the first step 2 or more days ago and still not shipped
+function stuckOrders(){
+  if (scriptVersion < 13) return [];
+  const PI = pickIndex(), today = parseYmd(todayStr()), out = [];
+  for (const p of products()) for (const o of startedOrders(p.id, PI)) {
+    const days = Math.round((today - parseYmd(o.date)) / 86400000);
+    if (days >= 2) out.push({ product: p.name, order: o.n, units: o.units, started: parseYmd(o.date).toLocaleDateString("en-US", { month:"short", day:"numeric" }), days });
+  }
+  return out.sort((a, b) => b.days - a.days).slice(0, 40);
+}
+function ssOpenFor(pid){
+  if (scriptVersion < 13) { const date = $("#resDate").value; return date ? (computeCarry(date).find(c => c.id === pid)?.open || 0) : 0; }
+  // orders picked at the first step that are still awaiting shipment
+  const aw = Object.fromEntries(ssOrders(pid).map(o => [o.n, o.units]));
+  return startedOrders(pid).reduce((a, o) => a + (aw[o.n] || 0), 0);
+}
 function ssFill(render = true){
   const rows = ssRows(); if (!rows.length) return false;
   for (const r of rows) {
@@ -1769,6 +1815,183 @@ $("#ssCard").addEventListener("change", ev => {
 $("#ssCard").addEventListener("click", ev => {
   const k = ev.target.dataset.rmSku; if (k == null || !draft?.ssSkus) return;
   delete draft.ssSkus[k]; markDirty(); renderSetup();
+});
+
+// ---------- ShipStation order picking (script version 13) ----------
+// At a product's first step (Prep/Queue) the tech ticks the ShipStation orders being queued; at its finishing step
+// (Pack & ship) the orders being packed. Picks are saved on the entry as {"orderNumber": units}.
+// An order is waiting until it's picked at the first step, started until it's packed or ShipStation shows its label.
+let formPicks = {};
+const pickSearch = {}, openPickers = new Set();
+const parsePicks = e => { if (!e?.picks) return null; if (typeof e.picks === "object") return e.picks; try { const o = JSON.parse(e.picks); return o && typeof o === "object" && !Array.isArray(o) ? o : null; } catch { return null; } };
+const pickText = e => { const k = Object.keys(parsePicks(e) || {}); return k.length ? `${k.length} order${k.length === 1 ? "" : "s"}: ${k.slice(0, 6).map(n => "#" + n).join(", ")}${k.length > 6 ? "…" : ""}` : ""; };
+const pickUnits = pk => Object.values(pk || {}).reduce((a, u) => a + (Number(u) || 0), 0);
+const pickCount = pk => Object.keys(pk || {}).length;
+function pickMode(pid, sid){
+  const p = prod(pid); if (scriptVersion < 13 || !p || p.overhead || !sid) return null;
+  if (isFirstStep(pid, sid) && p.completeStep !== sid) return "start";
+  if (p.completeStep === sid) return "ship";
+  return null;
+}
+// ShipStation orders awaiting shipment for one product, oldest first
+let ssOrdCache = { data: null, map: {} };
+function ssOrders(pid){
+  if (ssOrdCache.data !== ssData) ssOrdCache = { data: ssData, map: {} };
+  if (ssOrdCache.map[pid]) return ssOrdCache.map[pid];
+  const by = {};
+  for (const l of ssData?.lines || []) {
+    if (l[7] !== pid) continue;
+    const o = by[l[0]] ||= { n: l[0], d: l[1], store: l[2], dist: l[3], items: [], units: 0 };
+    o.items.push({ sku: l[4], name: l[5], q: l[6], u: l[8] }); o.units += Number(l[8]) || 0;
+  }
+  return ssOrdCache.map[pid] = Object.values(by).sort((a, b) => (a.d || "").localeCompare(b.d || "") || String(a.n).localeCompare(String(b.n), undefined, { numeric: true }));
+}
+function pickIndex(){
+  const started = {}, packed = {}, cut = Number(config?.carryStartAt) || 0;
+  for (const e of allEntries()) {
+    const pk = parsePicks(e); if (!pk) continue;
+    const p = prod(e.productId); if (!p) continue;
+    const tgt = e.stepId === p.completeStep ? packed : e.stepId === p.steps[0]?.id ? started : null; if (!tgt) continue;
+    if (tgt === started && cut && e.start < cut) continue;
+    const m = tgt[p.id] ||= {};
+    for (const [n, u] of Object.entries(pk)) m[n] = { units: Number(u) || 0, date: e.date, start: e.start, id: e.id, open: !e.end };
+  }
+  return { started, packed };
+}
+function ssShipDay(pid){
+  const out = {};
+  for (const [day, byP] of Object.entries(ssData?.shipped || {})) for (const n of byP[pid]?.ids || []) out[n] = day;
+  return out;
+}
+// The day a started order left the queue: its ShipStation label date, or the import that no longer lists it (cancelled, or shipped outside the 5-day window).
+function closedDay(pid, n, st, PI, ship, awaiting){
+  if (PI.packed[pid]?.[n]) return PI.packed[pid][n].date;
+  if (ship[n]) return ship[n];
+  if (ssData?.fetchedAt && !awaiting.has(n) && ssData.fetchedAt > st.start) return ymd(new Date(ssData.fetchedAt));
+  return null;
+}
+// orders picked at the first step that haven't shipped yet
+function startedOrders(pid, PI = pickIndex()){
+  const ship = ssShipDay(pid), awaiting = new Set(ssOrders(pid).map(o => o.n)), out = [];
+  for (const [n, st] of Object.entries(PI.started[pid] || {})) if (!closedDay(pid, n, st, PI, ship, awaiting)) out.push({ n, ...st });
+  return out;
+}
+function pickCandidates(scope, pid, sid, own){
+  const mode = pickMode(pid, sid), PI = pickIndex(), list = ssOrders(pid);
+  const startedSet = PI.started[pid] || {}, packedSet = PI.packed[pid] || {};
+  const mine = id => scope !== "form" ? id === scope : editing && id === editing.id;
+  let out;
+  if (mode === "start") out = list.filter(o => own[o.n] != null || !startedSet[o.n] || mine(startedSet[o.n].id));
+  else out = list.filter(o => own[o.n] != null || !packedSet[o.n] || mine(packedSet[o.n].id))
+    .map(o => ({ ...o, started: !!startedSet[o.n] })).sort((a, b) => (b.started - a.started) || (a.d || "").localeCompare(b.d || ""));
+  // keep picked orders on screen even after they leave the import
+  for (const n of Object.keys(own)) if (!out.some(o => o.n === n)) out.push({ n, d: "", store: "", dist: "", items: [], units: Number(own[n]) || 0, gone: true });
+  return out;
+}
+function pickerHTML(scope, pid, sid, own){
+  const mode = pickMode(pid, sid); if (!mode) return "";
+  own = own || {};
+  const all = pickCandidates(scope, pid, sid, own), q = (pickSearch[scope] || "").trim().toLowerCase();
+  const shown = !q ? all : all.filter(o => [o.n, o.store, o.dist, ...o.items.flatMap(i => [i.sku, i.name])].join(" ").toLowerCase().includes(q));
+  const fc = todayStr(), age = d => { if (!d) return ""; const n = Math.max(0, Math.round((parseYmd(fc) - parseYmd(d)) / 86400000)); return `<span class="pill ${n >= 3 ? "bad" : n >= 2 ? "warn" : "good"}">${n === 0 ? "today" : n + "d"}</span>`; };
+  const nPick = pickCount(own), uPick = pickUnits(own);
+  const head = `<div class="ph"><span><b>ShipStation orders</b> <span class="note">${mode === "start" ? "· tick the orders you're queuing" : "· tick the orders you're packing"}${nPick ? ` · <b style="color:var(--ink)">${fmtNum(nPick)} picked, ${fmtNum(uPick)} units</b>` : ""}</span></span>
+    <span class="row" style="gap:8px"><input type="search" id="pks-${esc(scope)}" data-pick-search="${esc(scope)}" value="${esc(pickSearch[scope] || "")}" placeholder="Search order, item, SKU" style="width:200px" aria-label="Search orders">
+    <button type="button" class="link" data-pick-all="${esc(scope)}">Tick all shown</button>${nPick ? `<button type="button" class="link" data-pick-clear="${esc(scope)}">Clear</button>` : ""}
+    <button type="button" class="link" data-pick-refresh="1" ${ssBusy ? "disabled" : ""}>${ssBusy ? "Checking…" : "Refresh"}</button></span></div>`;
+  const rows = shown.map(o => {
+    const on = own[o.n] != null;
+    const items = o.items.map(i => `${fmtNum(i.q)} × ${i.name}${i.sku ? ` (${i.sku})` : ""}`).join("; ");
+    return `<label class="po${on ? " sel" : ""}"><input type="checkbox" data-pick="${esc(scope)}" data-n="${esc(o.n)}" data-u="${o.units}" ${on ? "checked" : ""} aria-label="Order ${esc(o.n)}">
+      <span class="on">#${esc(o.n)}</span><span>${esc(o.store || "")}${mode === "ship" && o.started ? ` <span class="pill good">started</span>` : ""}${o.gone ? ` <span class="pill">no longer awaiting</span>` : ""}<br><span class="it">${esc(items)}</span></span>
+      <span style="text-align:right;white-space:nowrap">${age(o.d)}<br><span class="note">${fmtNum(o.units)} unit${o.units === 1 ? "" : "s"}</span></span></label>`;
+  }).join("");
+  const empty = !all.length ? `<div class="empty" style="padding:8px">${ssData ? (mode === "start" ? "No ShipStation orders waiting for this product." : "No ShipStation orders to pack for this product.") : "ShipStation hasn't been imported yet."} Email and other orders go in the units below.</div>` : !shown.length ? `<div class="empty" style="padding:8px">No orders match.</div>` : "";
+  return `<div class="picker" data-pick-scope="${esc(scope)}">${head}<div class="plist">${rows}${empty}</div>
+    <span class="note">${mode === "start" ? "Units and distributors fill in from the orders ticked. Add email or other orders to the units by hand." : "Units and orders fill in from the orders ticked. Add email or other orders by hand."}</span></div>`;
+}
+function renderFormPicker(){
+  const w = $("#fPickWrap"); if (!w) return;
+  const pid = $("#fProd").value, sid = $("#fStep").value, mode = pickMode(pid, sid);
+  w.hidden = !mode || (!ssData && !pickCount(formPicks));
+  if (w.hidden) { w.innerHTML = ""; return; }
+  if (w.contains(document.activeElement) && document.activeElement.type !== "search" && document.activeElement.type !== "checkbox") return;
+  const f = document.activeElement?.id;
+  w.innerHTML = pickerHTML("form", pid, sid, formPicks);
+  if (f && f.startsWith("pks-")) { const el = document.getElementById(f); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+}
+function timerPickHTML(t){
+  const mode = pickMode(t.productId, t.stepId); if (!mode) return "";
+  const pk = parsePicks(t) || {}, n = pickCount(pk);
+  if (!ssData && !n) return "";
+  const open = openPickers.has(t.id);
+  return `<div class="pickwrap"><div class="row" style="gap:10px"><span class="note">ShipStation orders: <b style="color:var(--ink)">${n ? `${fmtNum(n)} picked, ${fmtNum(pickUnits(pk))} units` : "none picked"}</b></span><button type="button" class="link" data-pick-toggle="${esc(t.id)}">${open ? "Done" : n ? "Change" : "Pick orders"}</button></div>${open ? pickerHTML(t.id, t.productId, t.stepId, pk) : ""}</div>`;
+}
+// split units by distributor follow the picks: each distributor's units change by what its picked orders add or remove
+function distUnits(pid, pk){
+  const by = {}, map = Object.fromEntries(ssOrders(pid).map(o => [o.n, o.dist]));
+  for (const [n, u] of Object.entries(pk || {})) { const d = map[n] || ""; by[d] = (by[d] || 0) + (Number(u) || 0); }
+  return by;
+}
+function rowsAfterPicks(pid, rows, oldPk, newPk){
+  rows = rows.map(r => ({ ...r }));
+  const a = distUnits(pid, oldPk), b = distUnits(pid, newPk);
+  for (const d of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const delta = (b[d] || 0) - (a[d] || 0); if (!delta) continue;
+    const name = d || prod(pid)?.defaultDistributor || "";
+    let r = rows.find(x => x.name === name);
+    if (!r) { r = rows.find(x => !x.name && (x.qty == null || x.qty === 0)); if (r) r.name = name; else rows.push(r = { name, qty: 0 }); }
+    r.qty = Math.max(0, (Number(r.qty) || 0) + delta);
+  }
+  const kept = rows.filter(r => !(r.qty === 0 && (r.name in a) && !(r.name in b)));
+  return kept.length ? kept : [{ name: prod(pid)?.defaultDistributor || "", qty: null }];
+}
+function applyPicks(scope, newPk){
+  if (scope === "form") {
+    const pid = $("#fProd").value, sid = $("#fStep").value, mode = pickMode(pid, sid), old = formPicks;
+    formPicks = newPk;
+    if (mode === "start") { formSplits = rowsAfterPicks(pid, formSplits.length ? formSplits : defaultSplits(prod(pid)), old, newPk); renderFormSplits(); }
+    else if (mode === "ship") {
+      const extraU = Math.max(0, (Number($("#fQty").value) || 0) - pickUnits(old));
+      $("#fQty").value = pickUnits(newPk) + extraU || "";
+      const touched = !!$("#fOrders").dataset.touched, extraO = touched ? Math.max(0, (Number($("#fOrders").value) || 0) - pickCount(old)) : 0;
+      $("#fOrders").value = pickCount(newPk) + extraO || (ordersFollowUnits(pid, sid) ? ($("#fQty").value || "") : 1);
+      if (pickCount(newPk)) $("#fOrders").dataset.touched = "1"; else if (!extraO) delete $("#fOrders").dataset.touched;
+    }
+    renderFormPicker(); return;
+  }
+  const t = entries.get(scope); if (!t || t.end || !guardWrite()) return;
+  const mode = pickMode(t.productId, t.stepId), old = parsePicks(t) || {};
+  if (mode === "start") { saveTimerSplits(t, rowsAfterPicks(t.productId, timerRows(t), old, newPk), newPk); return; }
+  const qEl = $(`#q-${CSS.escape(t.id)}`), oEl = $(`#o-${CSS.escape(t.id)}`);
+  const extraU = Math.max(0, (Number(qEl?.value) || 0) - pickUnits(old)), qty = pickUnits(newPk) + extraU;
+  const extraO = Math.max(0, (Number(oEl?.value) || 0) - pickCount(old)), orders = pickCount(newPk) + extraO;
+  if (qEl) qEl.value = qty || ""; if (oEl) { oEl.value = orders || ""; oEl.dataset.touched = "1"; }
+  const next = { ...t, picks: Object.keys(newPk).length ? JSON.stringify(newPk) : null, qty: qty || null, orders: orders || null };
+  entries.set(t.id, next); renderTimers();
+  api({ action: "upsert", entry: next }, "POST").then(d => { const cur = entries.get(t.id); if (cur && !cur.end) entries.set(t.id, { ...d.entry, _draftRows: cur._draftRows }); }).catch(err => toast("Couldn't save the orders: " + err.message));
+}
+const picksOf = scope => scope === "form" ? { ...formPicks } : { ...(parsePicks(entries.get(scope)) || {}) };
+document.addEventListener("change", ev => {
+  const el = ev.target; if (el.dataset?.pick == null) return;
+  const scope = el.dataset.pick, pk = picksOf(scope);
+  if (el.checked) pk[el.dataset.n] = Number(el.dataset.u) || 0; else delete pk[el.dataset.n];
+  applyPicks(scope, pk);
+});
+document.addEventListener("click", ev => {
+  const d = ev.target.dataset || {};
+  if (d.pickToggle) { openPickers.has(d.pickToggle) ? openPickers.delete(d.pickToggle) : openPickers.add(d.pickToggle); renderTimers(); return; }
+  if (d.pickRefresh) { loadShipStation(true); return; }
+  const scope = d.pickAll || d.pickClear; if (!scope) return;
+  if (d.pickClear) return applyPicks(scope, {});
+  const pk = picksOf(scope);
+  ev.target.closest(".picker")?.querySelectorAll("input[data-pick]").forEach(i => { pk[i.dataset.n] = Number(i.dataset.u) || 0; });
+  applyPicks(scope, pk);
+});
+document.addEventListener("input", ev => {
+  const scope = ev.target.dataset?.pickSearch; if (scope == null) return;
+  pickSearch[scope] = ev.target.value;
+  if (scope === "form") renderFormPicker(); else renderTimers();
 });
 
 // ---------- render ----------

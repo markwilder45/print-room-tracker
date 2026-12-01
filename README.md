@@ -96,6 +96,20 @@ orders awaiting shipment by product, store and oldest order date, plus the last 
 - **Shipped check:** Yesterday's results show units / orders ShipStation shipped next to Pack & ship, flagged when ShipStation shipped more.
   Only shipments with a ShipStation label are counted.
 
+## Order picking (script version 13)
+
+- **Prep/Queue:** the tech ticks the ShipStation orders being queued (search, or "Tick all shown"). Units and distributors fill in from
+  the orders; email and other orders are added to the units by hand. Picks are saved on the entry in the `picks` column as
+  `{"orderNumber": units}`, and the Day log lists the order numbers.
+- **Pack & ship:** started orders are listed first; ticking fills units and orders. Ticking is optional: an order also closes when
+  the next import shows its ShipStation label.
+- **Running timers:** "Pick orders" / "Change" on the timer card edits the picks while the timer runs.
+- **Carry-over:** a picked order is started until it's packed or labelled, so ShipStation's "Already started" is exact. Picked orders
+  that are labelled without a Pack & ship pick are taken out of carry-over that day. The report lists orders started 2+ days ago and
+  still not shipped.
+- **Imports** run hourly from 6 AM through 5 PM once `installShipStationSchedule` has been run again.
+- **Carry-over start time:** Setup's carry-over date can carry a start time (`carryStartAt`); entries before it that day aren't carried.
+
 ## Raw data
 
 The `Entries` tab has one row per task: date, start, end (epoch ms plus readable times), minutes, employee,
