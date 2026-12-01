@@ -371,7 +371,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
         <div class="kpis" id="resKpis"></div>
         <div class="grid2">
           <div class="section"><h3>Hours worked</h3><div class="tablewrap"><table id="resTechs"></table></div><p class="note">Enter each tech's hours from the timeclock.</p><p class="note" id="resSummary"></p></div>
-          <div class="section"><h3>Started and shipped</h3><div class="tablewrap"><table id="resProducts"></table></div></div>
+          <div class="section"><h3>Started and shipped</h3><div class="tablewrap"><table id="resProducts"></table></div><div id="resPlanWarn" class="section" style="gap:6px"></div></div>
         </div>
         <div class="section" id="carrySection">
           <div class="head"><h3>Carried over</h3><span class="note" id="carryNote"></span></div>
@@ -1291,8 +1291,16 @@ function renderResults(){
   $("#resSteps").innerHTML = !R.steps.length ? `<tbody><tr><td><div class="empty">No hands-on work logged on ${esc(label)}.</div></td></tr></tbody>` :
     `<thead><tr><th>Product</th><th>Step</th><th class="n">Done</th><th class="n">Expected</th><th class="n">Pace</th></tr></thead><tbody>` +
     R.steps.slice(0, 10).map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.step)}</td><td class="n">${x.units == null ? "—" : fmtNum(x.units)}</td><td class="n">${x.expected == null ? "—" : fmtNum(x.expected, 1)}</td><td class="n">${x.expected ? pctPill(x.units / x.expected) : "—"}</td></tr>`).join("") + `</tbody>`;
+  const ns = notStarted(R);
+  $("#resPlanWarn").innerHTML = ns.map(x => `<div class="banner warn">${fmtNum(x.planned)} ${esc(x.name)} were planned for ${esc(label)}, but ${x.started ? "only " + fmtNum(x.started) : "none"} were logged at ${esc(x.step)}. If they were queued, log them on the Floor log under <b>Past times</b> so they're tracked and carried over.</div>`).join("");
   $("#resUnrated").textContent = R.unrated.length ? `No target in Setup yet, so these aren't counted: ${R.unrated.map(u => `${u.product} · ${u.step}${u.units ? ` (${fmtNum(u.units)})` : ""}`).join(", ")}.` : "";
   renderCarry();
+}
+// Planned but not logged: planned units well above what was logged at the first step usually means
+// the work was queued without a Prep/Queue/Label entry, so carry-over can't see it.
+function notStarted(R){
+  return R.products.filter(x => x.planned > 0 && x.planned - (x.started || 0) >= 3 && (x.started || 0) < x.planned / 2)
+    .map(x => ({ id: x.id, name: x.name, planned: x.planned, started: x.started || 0, step: prod(x.id)?.steps[0]?.name || "the first step" }));
 }
 function renderCarry(){
   const date = $("#resDate").value, C = computeCarry(date), notes = carryNotesFor(date);
@@ -1350,6 +1358,7 @@ function resultsForReport(){
     products: R.products.map(x => ({ name: x.name, started: x.started, finished: x.finished, planned: x.planned, orders: x.orders })),
     steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned })),
     unrated: R.unrated.slice(0, 12),
+    notStarted: notStarted(R).map(x => ({ name: x.name, planned: x.planned, started: x.started, step: x.step })),
     carry: C.map(c => ({ name: scriptVersion >= 8 ? c.name : `${c.name} (waiting at ${waitingText(c)})`, open: c.open, note: notes[c.id] || "",
       waiting: waitingText(c), hours: carryLines(c).reduce((a, l) => a + (l.hours || 0), 0) })) };
 }
@@ -1467,6 +1476,7 @@ function openEmailPanel(){
   else if (!units) warn = "Enter planned units first. The report would show only overhead hours.";
   else if (fcPeriod === "day" && scriptVersion < 5) warn = "Yesterday's results need the updated sheet script, so this report will go without them.";
   else if (fcPeriod === "day" && scriptVersion >= 6 && RR && RR.carry.some(c => !c.note)) warn = `Add a note under Carried over for ${RR.carry.filter(c => !c.note).map(c => c.name).join(", ")}, or clear units that aren't still waiting for Pack & ship.`;
+  else if (fcPeriod === "day" && RR && RR.notStarted.length) warn = `Planned but not logged: ${RR.notStarted.map(x => `${fmtNum(x.planned)} ${x.name} planned, ${fmtNum(x.started)} logged at ${x.step}`).join("; ")}. Log them under Past times first if they were queued, or send anyway.`;
   else if (fcPeriod === "day" && RR && !RR.worked) warn = "No hours worked entered for yesterday, so output vs target will show as —. Enter them under Yesterday's results.";
   $("#emailWarn").textContent = warn; $("#emailWarn").hidden = !warn;
   $("#btnSendEmail").disabled = !!warn && (scriptVersion < 3 || !list.length || (fcPeriod === "day" && scriptVersion >= 6 && !!RR && RR.carry.some(c => !c.note)));

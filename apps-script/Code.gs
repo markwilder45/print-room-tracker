@@ -11,7 +11,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 9;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report
+const SCRIPT_VERSION = 10;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders'];
@@ -257,6 +257,7 @@ function emailReport_(r) {
       html += h3('Started and shipped') + tbl + th('Product') + (anyPlan ? thn('Planned') : '') + (anyStarted ? thn('Started') : '') + thn('Shipped units') + (anyOrders ? thn('Orders') : '') + '</tr>';
       res.products.forEach(p => { html += '<tr>' + td(esc_(p.name)) + (anyPlan ? tdn(p.planned == null ? '—' : num_(p.planned)) : '') + (anyStarted ? tdn(p.started == null ? '—' : num_(p.started)) : '') + tdn('<b>' + num_(p.finished) + '</b>') + (anyOrders ? tdn(p.orders == null ? '—' : num_(p.orders)) : '') + '</tr>'; });
       html += '</table>';
+      res.notStarted.forEach(x => { html += '<p style="font:14px Arial,sans-serif;margin:6px 0;padding:8px 10px;background:#fbefd9;color:#a86300;border-radius:4px"><b>Planned but not logged:</b> ' + num_(x.planned) + ' ' + esc_(x.name) + ' were planned, but ' + (x.started ? 'only ' + num_(x.started) : 'none') + ' were logged at ' + esc_(x.step) + '. They won\'t show in carry-over until they\'re logged.</p>'; });
     }
     if (res.carry.length) {
       const anyWait = res.carry.some(c => c.waiting);
@@ -303,6 +304,7 @@ function emailReport_(r) {
     text += 'YESTERDAY · ' + res.label + '\nOutput vs target: ' + pct_(res.productivity) + ' (goal ' + res.goal + '%)\nHours worked: ' + (res.worked ? hrs_(res.worked) : '—') + '\n';
     if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—') + ', ' + pct_(t.worked ? t.earned / t.worked : null) + ' of target').join('\n') + '\n';
     if (res.products.length) text += 'Shipped\n' + res.products.map(p => '  ' + p.name + ': ' + num_(p.finished) + ' units' + (p.orders != null ? ' in ' + num_(p.orders) + (p.orders === 1 ? ' order' : ' orders') : '') + (p.started != null ? ', ' + num_(p.started) + ' started' : '') + (p.planned != null ? ' (' + num_(p.planned) + ' planned)' : '')).join('\n') + '\n';
+    if (res.notStarted.length) text += res.notStarted.map(x => 'PLANNED BUT NOT LOGGED: ' + num_(x.planned) + ' ' + x.name + ' planned, ' + num_(x.started) + ' logged at ' + x.step).join('\n') + '\n';
     if (res.carry.length) text += 'Carried over\n' + res.carry.map(c => '  ' + c.name + ': ' + num_(c.open) + ' open' + (c.waiting ? ', waiting at ' + c.waiting : '') + (c.note ? ' · ' + c.note : '')).join('\n') + '\n';
     text += '\nTODAY · ' + label + '\n';
   }
@@ -339,10 +341,11 @@ function parseResults_(x) {
   const opt = v => v == null || v === '' ? null : n(v);
   const products = (Array.isArray(x.products) ? x.products : []).slice(0, 30).map(p => ({ name: str_(p.name, 60), finished: n(p.finished), planned: opt(p.planned), orders: opt(p.orders), started: opt(p.started) })).filter(p => p.name && (p.finished || p.planned || p.started));
   const steps = (Array.isArray(x.steps) ? x.steps : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: s.units == null ? null : n(s.units), expected: opt(s.expected), earned: n(s.earned) })).filter(s => s.earned > 0);
+  const notStarted = (Array.isArray(x.notStarted) ? x.notStarted : []).slice(0, 20).map(t => ({ name: str_(t.name, 60), planned: n(t.planned), started: n(t.started), step: str_(t.step, 60) || 'the first step' })).filter(t => t.name && t.planned > 0);
   const carry = (Array.isArray(x.carry) ? x.carry : []).slice(0, 30).map(c => ({ name: str_(c.name, 60), open: n(c.open), note: str_(c.note, 200), waiting: str_(c.waiting, 160), hours: n(c.hours) })).filter(c => c.name && c.open > 0);
   const unrated = (Array.isArray(x.unrated) ? x.unrated : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: n(s.units) }));
   const worked = n(x.worked), earned = n(x.earned), logged = n(x.logged);
-  return { label: str_(x.label, 60), goal: goal, worked: worked, earned: earned, logged: logged, productivity: worked > 0 ? earned / worked : null, techs: techs, products: products, steps: steps, unrated: unrated, carry: carry };
+  return { label: str_(x.label, 60), goal: goal, worked: worked, earned: earned, logged: logged, productivity: worked > 0 ? earned / worked : null, techs: techs, products: products, steps: steps, unrated: unrated, carry: carry, notStarted: notStarted };
 }
 
 // The planned units from the last day report sent for a given date, so the next day's report can compare plan to actual.
