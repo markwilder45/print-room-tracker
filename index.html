@@ -524,6 +524,7 @@ let fcPlan = {};              // productId -> units
 let fcOrders = {};            // productId -> planned orders (blank = estimated from units)
 // productId -> "YYYY-MM-DD" of the oldest open order; kept on this device so a refresh doesn't lose it
 let fcOldest = (() => { try { return JSON.parse(localStorage.getItem("prt.oldest") || "{}") || {}; } catch { return {}; } })();
+{ const cut = ymd(addDays(new Date(), -45)); for (const k of Object.keys(fcOldest)) if (!(fcOldest[k] >= cut)) delete fcOldest[k]; }   // drop dates left over from long ago
 const todayStr = () => ymd(new Date());
 
 const products = () => (config?.products || []);
@@ -1670,10 +1671,12 @@ $("#btnSaveSetup").addEventListener("click", async () => {
 // ---------- ShipStation (script version 11) ----------
 // The sheet's script imports orders awaiting shipment and recent shipments each morning; the page reads that summary.
 let ssData = null, ssErr = "", ssBusy = false, ssAutoFilled = false, ssUnOpen = false;
+// what Fill last put in each box, so a refresh can replace it without touching numbers someone typed
+let ssFilled = (() => { try { return JSON.parse(localStorage.getItem("prt.ssFilled") || "{}") || {}; } catch { return {}; } })();
 async function loadShipStation(refresh){
   if (!online || scriptVersion < 11) return;
   if (refresh) { ssBusy = true; ssErr = ""; renderShipStation(); }
-  try { const d = await api({ action: refresh ? "ssRefresh" : "ssStatus" }, refresh ? "POST" : undefined); ssData = d.summary || null; ssErr = ""; if (refresh && d.cached) toast("ShipStation was checked less than a minute ago"); }
+  try { const d = await api({ action: refresh ? "ssRefresh" : "ssStatus" }, refresh ? "POST" : undefined); ssData = d.summary || null; ssErr = ""; if (refresh && d.cached) toast("ShipStation was checked less than a minute ago"); if (refresh) ssReplaceFilled(); }
   catch (err) { if (err.message !== "Passcode needed") ssErr = err.message; }
   ssBusy = false;
   if (view === "forecast" && !$("#view-forecast").contains(document.activeElement)) renderForecast(); else renderShipStation();
@@ -1697,16 +1700,28 @@ function ssFill(render = true){
     fcPlan[r.p.id] = units;
     if (r.p.steps.some(perOrder)) fcOrders[r.p.id] = units ? Math.max(1, Math.round(r.orders * units / r.units)) : 0;
     if (r.oldest) fcOldest[r.p.id] = r.oldest;
+    ssFilled[r.p.id] = { units, orders: fcOrders[r.p.id] ?? null, oldest: r.oldest || null };
   }
-  try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); } catch {}
+  try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); localStorage.setItem("prt.ssFilled", JSON.stringify(ssFilled)); } catch {}
   if (render) renderForecast();
   return true;
+}
+// After a refresh: clear boxes the last Fill set (and nobody changed since), then fill again from the new numbers.
+function ssReplaceFilled(){
+  let any = false;
+  for (const [id, f] of Object.entries(ssFilled)) {
+    if (fcPlan[id] !== undefined && fcPlan[id] !== "" && Number(fcPlan[id]) !== f.units) continue;   // someone typed over it
+    delete fcPlan[id]; if (f.orders != null && Number(fcOrders[id]) === f.orders) delete fcOrders[id];
+    if (f.oldest && fcOldest[id] === f.oldest) delete fcOldest[id];
+    delete ssFilled[id]; any = true;
+  }
+  if (any || ssAutoFilled) { ssFill(false); try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); localStorage.setItem("prt.ssFilled", JSON.stringify(ssFilled)); } catch {} }
 }
 function renderShipStation(){
   const box = $("#ssBox"); box.hidden = scriptVersion < 11 || fcPeriod !== "day"; if (box.hidden) return;
   if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // don't redraw under someone picking
   const rows = ssRows(), un = ssData?.unmatched || [], fc = $("#fcDate").value || todayStr();
-  let h = `<div class="head"><div><h3>Waiting in ShipStation</h3><p class="note">${ssData ? `${fmtNum(ssData.orders || 0)} order${ssData.orders === 1 ? "" : "s"} awaiting shipment · checked ${esc(ssWhen())}${ymd(new Date(ssData.fetchedAt)) !== todayStr() ? ` <span class="pill warn">not today</span>` : ""}` : ssErr ? "" : "Not imported yet. Press Refresh."}</p></div>
+  let h = `<div class="head"><div><h3>Waiting in ShipStation</h3><p class="note">${ssData ? `${fmtNum(ssData.orders || 0)} order${ssData.orders === 1 ? "" : "s"} awaiting shipment · checked ${esc(ssWhen())}${ymd(new Date(ssData.fetchedAt)) !== todayStr() ? ` <span class="pill warn">not today</span>` : ""}${ssData.stale ? ` · ${fmtNum(ssData.stale)} older than ${ssData.staleDays} days left out` : ""}` : ssErr ? "" : "Not imported yet. Press Refresh."}</p></div>
     <div class="row"><button class="b small" type="button" id="btnSsRefresh" ${ssBusy ? "disabled" : ""}>${ssBusy ? "Checking ShipStation…" : "Refresh"}</button><button class="b small" type="button" id="btnSsFill" ${rows.length ? "" : "disabled"}>Fill planned units</button></div></div>`;
   if (ssErr) h += `<div class="banner bad">${esc(ssErr)}</div>`;
   if (rows.length) h += `<div class="tablewrap"><table><thead><tr><th>Product</th><th class="n">Orders</th><th class="n">Units</th><th class="n" title="Started on an earlier day and carried over">Already started</th><th class="n">New units</th><th>Oldest order</th><th class="n">Waiting</th><th>Stores</th></tr></thead><tbody>` +
@@ -1737,10 +1752,10 @@ function renderSsSetup(){
   $("#ssCard").hidden = scriptVersion < 11; if (scriptVersion < 11) return;
   const stores = ssData?.stores || [], map = draft.ssStores || {};
   $("#ssStores").innerHTML = !stores.length ? `<tbody><tr><td><div class="empty">Stores appear after the first ShipStation import.</div></td></tr></tbody>` :
-    `<thead><tr><th>Store</th><th>Distributor</th><th>Ignore</th></tr></thead><tbody>` + stores.map((s, i) => {
+    `<thead><tr><th>Store</th><th class="n" title="Orders awaiting shipment at the last import">Awaiting</th><th>Distributor</th><th>Ignore</th></tr></thead><tbody>` + stores.map((s, i) => {
       const m = map[s.name] || {}, dist = m.distributor ?? s.distributor, ign = m.ignore ?? s.ignore;
       const names = [...new Set([...(draft.distributors || []), s.name, dist])];
-      return `<tr><td>${esc(s.name)}</td><td><select id="sst-d-${i}" data-sst="${i}" data-k="distributor" style="width:auto" aria-label="Distributor for ${esc(s.name)}">${names.map(n => opt(n, n, n === dist)).join("")}</select></td><td><input type="checkbox" id="sst-i-${i}" data-sst="${i}" data-k="ignore" ${ign ? "checked" : ""} style="width:auto" aria-label="Ignore ${esc(s.name)}"></td></tr>`; }).join("") + `</tbody>`;
+      return `<tr><td>${esc(s.name)}</td><td class="n">${s.ignore ? "—" : fmtNum(s.apiAwaiting ?? s.awaiting ?? 0)}${s.stale ? ` <span class="note" title="Older than ${ssData.staleDays} days, left out">(${fmtNum(s.stale)} old)</span>` : ""}</td><td><select id="sst-d-${i}" data-sst="${i}" data-k="distributor" style="width:auto" aria-label="Distributor for ${esc(s.name)}">${names.map(n => opt(n, n, n === dist)).join("")}</select></td><td><input type="checkbox" id="sst-i-${i}" data-sst="${i}" data-k="ignore" ${ign ? "checked" : ""} style="width:auto" aria-label="Ignore ${esc(s.name)}"></td></tr>`; }).join("") + `</tbody>`;
   const rules = Object.entries(draft.ssSkus || {});
   $("#ssRules").innerHTML = rules.length ? `<span class="optional"><b>Items you've sorted:</b></span><div class="chips">${rules.map(([k, v]) => `<span class="chipx">${esc(k.replace(/^name:/, ""))} → ${esc(v === "ignore" ? "Ignore" : prod(v)?.name || v)}<button type="button" aria-label="Remove rule for ${esc(k)}" data-rm-sku="${esc(k)}">×</button></span>`).join("")}</div>` : "";
 }

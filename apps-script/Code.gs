@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 11;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import
+const SCRIPT_VERSION = 12;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders'];
@@ -380,6 +380,7 @@ function getPlan_(date) {
 const SS_BASE = 'https://ssapi.shipstation.com';
 const SS_SHIP_DAYS = 5;            // days of shipments kept for the shipped check
 const SS_MIN_REFRESH_MS = 60000;   // a refresh from the page at most once a minute
+const SS_STALE_DAYS = 45;          // awaiting orders older than this are left out (old orders never closed in ShipStation)
 
 function ssGet_(path) {
   const props = PropertiesService.getScriptProperties();
@@ -440,35 +441,40 @@ function importShipStation_() {
   const unmatched = {};
   const miss = (it, store, why) => { const k = (it.sku || '') + '|' + (it.name || ''); const u = unmatched[k] || (unmatched[k] = { sku: str_(it.sku, 40), name: str_(it.name, 120), store: store, qty: 0, why: why }); u.qty += Number(it.quantity) || 0; };
 
-  // orders awaiting shipment
-  const awaiting = {}, lines = [];
-  let page = 1, pages = 1, totalOrders = 0;
-  do {
-    const r = ssGet_('/orders?orderStatus=awaiting_shipment&pageSize=500&page=' + page) || {};
-    pages = Number(r.pages) || 1;
-    (r.orders || []).forEach(o => {
-      const st = stores[(o.advancedOptions || {}).storeId] || { name: 'Unknown store', distributor: 'Unknown store', ignore: false, awaiting: 0 };
-      if (st.ignore) return;
-      st.awaiting++;
-      const date = String(o.orderDate || '').slice(0, 10), seen = {};
-      let counted = false;
-      (o.items || []).forEach(it => {
-        if (it.adjustment || !(Number(it.quantity) > 0)) return;
-        const c = ssClassify_(it.sku, it.name, overrides);
-        if (c && c.skip) return;
-        if (!c) return miss(it, st.name, 'not recognised');
-        if (!known[c.id]) return miss(it, st.name, 'no product "' + c.id + '" in Setup');
-        const units = Number(it.quantity) * c.mult, a = awaiting[c.id] || (awaiting[c.id] = { orders: 0, units: 0, oldest: '', byDist: {} });
-        a.units += units; a.byDist[st.distributor] = (a.byDist[st.distributor] || 0) + units;
-        if (!seen[c.id]) { seen[c.id] = 1; a.orders++; }
-        if (date && (!a.oldest || date < a.oldest)) a.oldest = date;
-        counted = true;
-        lines.push([String(o.orderNumber || ''), date, st.name, st.distributor, String(it.sku || ''), String(it.name || ''), Number(it.quantity), c.id, units]);
+  // orders awaiting shipment, one store at a time so ignored stores are never read
+  const awaiting = {}, lines = [], staleBefore = ymdTz_(new Date(Date.now() - SS_STALE_DAYS * 86400000));
+  let totalOrders = 0, stale = 0;
+  const apiTotal = Number((ssGet_('/orders?orderStatus=awaiting_shipment&pageSize=1') || {}).total) || 0;
+  Object.keys(stores).forEach(id => {
+    const st = stores[id]; if (st.ignore) return;
+    let page = 1, pages = 1;
+    do {
+      const r = ssGet_('/orders?orderStatus=awaiting_shipment&storeId=' + id + '&pageSize=500&page=' + page) || {};
+      pages = Number(r.pages) || 1;
+      if (page === 1) st.apiAwaiting = Number(r.total) || 0;
+      (r.orders || []).forEach(o => {
+        const date = String(o.orderDate || '').slice(0, 10), seen = {};
+        if (date && date < staleBefore) { stale++; st.stale = (st.stale || 0) + 1; return; }   // left open in ShipStation for months; not real work
+        st.awaiting++;
+        let counted = false;
+        (o.items || []).forEach(it => {
+          if (it.adjustment || !(Number(it.quantity) > 0)) return;
+          const c = ssClassify_(it.sku, it.name, overrides);
+          if (c && c.skip) return;
+          if (!c) return miss(it, st.name, 'not recognised');
+          if (!known[c.id]) return miss(it, st.name, 'no product "' + c.id + '" in Setup');
+          const units = Number(it.quantity) * c.mult, a = awaiting[c.id] || (awaiting[c.id] = { orders: 0, units: 0, oldest: '', byDist: {} });
+          a.units += units; a.byDist[st.distributor] = (a.byDist[st.distributor] || 0) + units;
+          if (!seen[c.id]) { seen[c.id] = 1; a.orders++; }
+          if (date && (!a.oldest || date < a.oldest)) a.oldest = date;
+          counted = true;
+          lines.push([String(o.orderNumber || ''), date, st.name, st.distributor, String(it.sku || ''), String(it.name || ''), Number(it.quantity), c.id, units]);
+        });
+        if (counted) totalOrders++;
       });
-      if (counted) totalOrders++;
-    });
-    page++;
-  } while (page <= pages && page <= 20);
+      page++;
+    } while (page <= pages && page <= 20);
+  });
 
   // recent shipments, one store at a time (shipments don't say which store they came from)
   const end = new Date(), start = new Date(end.getTime() - SS_SHIP_DAYS * 86400000), shipped = {};
@@ -495,7 +501,7 @@ function importShipStation_() {
     } while (p <= ps && p <= 10);
   });
 
-  const summary = { ok: true, fetchedAt: Date.now(), orders: totalOrders, awaiting: awaiting, shipped: shipped,
+  const summary = { ok: true, fetchedAt: Date.now(), orders: totalOrders, apiTotal: apiTotal, stale: stale, staleDays: SS_STALE_DAYS, awaiting: awaiting, shipped: shipped,
     stores: Object.keys(stores).map(k => stores[k]).sort((a, b) => a.name.localeCompare(b.name)),
     unmatched: Object.keys(unmatched).map(k => unmatched[k]).sort((a, b) => b.qty - a.qty).slice(0, 40) };
   const ss = SpreadsheetApp.getActiveSpreadsheet();

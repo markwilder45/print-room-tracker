@@ -78,7 +78,7 @@ timeclock; everything else comes from the floor log for that date.
   the group that's over capacity (script version 7 for the email table).
 - The forecast now uses the planned units at every step (the old learned step ratios are off).
 
-## ShipStation import (script version 11)
+## ShipStation import (script version 11; 12 reads orders store by store)
 
 The sheet's script reads ShipStation each morning at 6 AM (read only, API v1) and keeps the result on the `ShipStation` tab:
 orders awaiting shipment by product, store and oldest order date, plus the last 5 days of shipments.
@@ -89,7 +89,7 @@ orders awaiting shipment by product, store and oldest order date, plus the last 
 - **Sorting items:** SKUs starting W, K-W or BUN- are wrapping paper singles (units = rolls, so "(3 Rolls)" counts 3), R is
   ribbons, B is bows. Other items go by name: poster, canvas, decal/wallpaper/vinyl. Pool supplies are skipped. Anything else is
   listed as not counted on the Forecast tab, where a product can be picked for it (saved as `ssSkus` in the setup).
-- **Stores:** Setup → ShipStation stores maps each store to a distributor or ignores it (Two Guys Print Shop is ignored by default).
+- **Stores:** Setup → ShipStation stores shows each store's awaiting orders and maps it to a distributor or ignores it (Two Guys Print Shop is ignored by default). Ignored stores are never read. Awaiting orders more than 45 days old are left out as never-closed orders.
 - **Forecast:** Waiting in ShipStation shows orders, units, units already started (carry-over) and new units. Fill planned units
   copies the new units, orders and oldest order date into Planned units (done automatically on the Day view when they're empty).
   Email orders are added on top by hand.
