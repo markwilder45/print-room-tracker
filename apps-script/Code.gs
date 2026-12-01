@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 16;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate
+const SCRIPT_VERSION = 17;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -256,6 +256,8 @@ function emailReport_(r) {
   html += '<div style="background:#132a38;color:#e9f1f6;padding:14px 18px;font:700 18px Arial,sans-serif;letter-spacing:.03em;text-transform:uppercase">' + (res ? 'Print room daily report' : 'Print room forecast') + '</div>';
   html += '<p style="font:15px Arial,sans-serif;margin:16px 0 4px"><b>' + esc_(label) + '</b>' + (sentBy ? ' · sent by ' + esc_(sentBy) : '') + '</p>';
   if (note) html += '<p style="font:14px Arial,sans-serif;margin:8px 0;padding:10px 12px;background:#eef2f5;border-radius:4px">' + esc_(note).replace(/\n/g, '<br>') + '</p>';
+  // today's forecast goes first, yesterday's results after it
+  const top = html; html = '';
   if (res) {
     html += h2('Yesterday · ' + esc_(res.label));
     const ok = res.productivity != null && res.productivity * 100 >= res.goal;
@@ -296,8 +298,8 @@ function emailReport_(r) {
       html += '</table><p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">Hours are what the work done takes at the Setup target rate, the same way Hours by step is worked out. Maintenance and clean-up count at the time logged.</p>';
     }
     if (res.unrated.length) html += '<p style="font:13px Arial,sans-serif;color:' + muted + ';margin:8px 0">No target yet, so not counted: ' + res.unrated.map(u => esc_(u.product) + ' · ' + esc_(u.step) + (u.units ? ' (' + num_(u.units) + ')' : '')).join(', ') + '.</p>';
-    html += h2("Today's forecast · " + esc_(label));
   }
+  const yHtml = html; html = res ? h2("Today's forecast · " + esc_(label)) : '';
   html += '<table role="presentation" cellspacing="0" cellpadding="0" style="margin:14px 0;border-collapse:collapse"><tr>' +
     tile(hrs_(labor), 'Labor hours', 'incl. overhead') +
     tile(num_(people, 1), 'People needed', hpp ? 'at ' + num_(hpp, 2).replace(/\.?0+$/, '') + ' productive hrs each' : '') +
@@ -323,10 +325,12 @@ function emailReport_(r) {
     steps.forEach(x => { html += '<tr>' + td(esc_(x.product)) + td(esc_(x.step) + (x.printer ? ' <span style="color:' + accent + ';font-size:12px">(printer)</span>' : '')) + tdn(x.units == null ? '—' : num_(x.units)) + tdn(hrs_(x.hours)) + '</tr>'; });
     html += '</table>';
   }
+  html = top + html + yHtml;
   html += '<p style="font:12px Arial,sans-serif;color:' + muted + ';margin-top:18px">Printer hours run alongside hands-on work and are not part of labor hours.' + (pageUrl ? ' <a href="' + esc_(pageUrl) + '" style="color:' + accent + '">Open the tracker</a>' : '') + '</p></div>';
 
   let text = 'Print room forecast, ' + label + (sentBy ? ' (sent by ' + sentBy + ')' : '') + '\n\n';
   if (note) text += note + '\n\n';
+  const tTop = text; text = '';
   if (res) {
     text += 'YESTERDAY · ' + res.label + '\nOutput vs target: ' + pct_(res.productivity) + ' (goal ' + res.goal + '%)\nHours worked: ' + (res.worked ? hrs_(res.worked) : '—') + '\n';
     if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—')).join('\n') + '\n';
@@ -334,8 +338,8 @@ function emailReport_(r) {
     if (res.notStarted.length) text += res.notStarted.map(x => 'PLANNED BUT NOT LOGGED: ' + num_(x.planned) + ' ' + x.name + ' planned, ' + num_(x.started) + ' logged at ' + x.step).join('\n') + '\n';
     if (res.stuck.length) text += 'Started, not shipped (2+ days)\n' + res.stuck.map(t => '  #' + t.order + ' ' + t.product + ', ' + num_(t.units) + ' units, started ' + t.started + ' (' + num_(t.days) + ' days)').join('\n') + '\n';
     if (res.carry.length) text += 'Carried over\n' + res.carry.map(c => '  ' + c.name + ': ' + num_(c.open) + ' open' + (c.waiting ? ', waiting at ' + c.waiting : '') + (c.note ? ' · ' + c.note : '')).join('\n') + '\n';
-    text += '\nTODAY · ' + label + '\n';
   }
+  const yText = text; text = res ? 'TODAY · ' + label + '\n' : '';
   text += 'Labor hours: ' + hrs_(labor) + ' (incl. overhead)\nPeople needed: ' + num_(people, 1) + '\nPrinter hours: ' + (printer ? hrs_(printer) : '—') + (cap ? ' of ' + hrs_(cap) + ' available' : '') + '\n';
   if (pools.length) text += pools.map(x => '  ' + x.name + ' (' + x.products + '): ' + hrs_(x.hours) + ' of ' + hrs_(x.cap) + ' h' + (!x.cap || x.hours > x.cap ? ' · OVER CAPACITY' : '')).join('\n') + '\n';
   text += '\n';
@@ -344,6 +348,7 @@ function emailReport_(r) {
   if (products.length) text += 'Planned units\n' + products.map(p => '  ' + p.name + ': ' + (p.units ? num_(p.units) : '—') + (p.oldest ? '  · oldest order ' + p.oldest + ' (' + daysTxt(p.days) + ')' : '')).join('\n') + '\n\n';
   if (steps.length) text += 'Hours by step\n' + steps.map(x => '  ' + x.product + ' · ' + x.step + ': ' + hrs_(x.hours) + ' h').join('\n') + '\n';
 
+  text = tTop + text + (yText ? '\n' + yText : '');
   MailApp.sendEmail({ to: list.join(','), subject: subject, htmlBody: html, body: text, name: 'Print Room Tracker' });
   props.setProperty(dayKey, String(sentToday + 1));
 
