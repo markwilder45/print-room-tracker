@@ -8,10 +8,14 @@
  * The script creates two tabs on first use:
  *   Entries — one row per logged task (soft-deleted rows stay, marked deleted)
  *   Config  — the setup (products, steps, targets, people) as JSON in cell A2
+ *   ShipStation — the last ShipStation import (orders awaiting shipment, recent shipments)
+ *
+ * ShipStation: put the API key and secret in Project Settings → Script Properties as
+ * SHIPSTATION_KEY and SHIPSTATION_SECRET, then run installShipStationSchedule once.
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 10;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning
+const SCRIPT_VERSION = 11;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders'];
@@ -38,6 +42,8 @@ function handle_(req) {
       case 'saveConfig': return json_(withLock_(() => saveConfig_(req.config)));
       case 'emailReport': return json_(withLock_(() => emailReport_(req.report)));
       case 'getPlan':     return json_(getPlan_(String(req.date || '')));
+      case 'ssStatus':    return json_(ssStatus_());
+      case 'ssRefresh':   return json_(ssRefresh_());
       case 'ping':       return json_({ ok: true, serverTime: Date.now(), scriptVersion: SCRIPT_VERSION });
       default:           return json_({ ok: false, error: 'Unknown action' });
     }
@@ -253,10 +259,13 @@ function emailReport_(r) {
     }
     if (res.products.length) {
       const anyPlan = res.products.some(p => p.planned != null), anyOrders = res.products.some(p => p.orders != null);
-      const anyStarted = res.products.some(p => p.started != null);
-      html += h3('Started and shipped') + tbl + th('Product') + (anyPlan ? thn('Planned') : '') + (anyStarted ? thn('Started') : '') + thn('Shipped units') + (anyOrders ? thn('Orders') : '') + '</tr>';
-      res.products.forEach(p => { html += '<tr>' + td(esc_(p.name)) + (anyPlan ? tdn(p.planned == null ? '—' : num_(p.planned)) : '') + (anyStarted ? tdn(p.started == null ? '—' : num_(p.started)) : '') + tdn('<b>' + num_(p.finished) + '</b>') + (anyOrders ? tdn(p.orders == null ? '—' : num_(p.orders)) : '') + '</tr>'; });
+      const anyStarted = res.products.some(p => p.started != null), anySS = res.products.some(p => p.ssUnits != null);
+      html += h3('Started and shipped') + tbl + th('Product') + (anyPlan ? thn('Planned') : '') + (anyStarted ? thn('Started') : '') + thn('Shipped units') + (anyOrders ? thn('Orders') : '') + (anySS ? thn('ShipStation') : '') + '</tr>';
+      res.products.forEach(p => { const short = p.ssUnits != null && p.ssUnits > p.finished;
+        html += '<tr>' + td(esc_(p.name)) + (anyPlan ? tdn(p.planned == null ? '—' : num_(p.planned)) : '') + (anyStarted ? tdn(p.started == null ? '—' : num_(p.started)) : '') + tdn('<b>' + num_(p.finished) + '</b>') + (anyOrders ? tdn(p.orders == null ? '—' : num_(p.orders)) : '') +
+          (anySS ? tdn(p.ssUnits == null ? '—' : (short ? '<b style="color:' + bad + '">' : '') + num_(p.ssUnits) + (p.ssOrders != null ? ' / ' + num_(p.ssOrders) : '') + (short ? '</b>' : '')) : '') + '</tr>'; });
       html += '</table>';
+      if (anySS) html += '<p style="font:12px Arial,sans-serif;color:' + muted + ';margin:6px 0">ShipStation is units / orders with a label printed that day. Red means ShipStation shipped more than Pack &amp; ship logged.</p>';
       res.notStarted.forEach(x => { html += '<p style="font:14px Arial,sans-serif;margin:6px 0;padding:8px 10px;background:#fbefd9;color:#a86300;border-radius:4px"><b>Planned but not logged:</b> ' + num_(x.planned) + ' ' + esc_(x.name) + ' were planned, but ' + (x.started ? 'only ' + num_(x.started) : 'none') + ' were logged at ' + esc_(x.step) + '. They won\'t show in carry-over until they\'re logged.</p>'; });
     }
     if (res.carry.length) {
@@ -284,6 +293,8 @@ function emailReport_(r) {
     pools.filter(x => !x.cap || x.hours > x.cap).forEach(x => { html += '<p style="font:14px Arial,sans-serif;color:' + bad + ';margin:4px 0">' + esc_(x.name) + ' is over capacity: ' + hrs_(x.hours) + ' hours of printing against ' + hrs_(x.cap) + ' available. That printer, not staffing, sets the pace for ' + esc_(x.products) + '.</p>'; });
   } else if (cap && printer > cap) html += '<p style="font:14px Arial,sans-serif;color:' + bad + '">Printers are over capacity for this volume. The print queue, not staffing, sets the pace.</p>';
   if (missing) html += '<p style="font:13px Arial,sans-serif;color:' + muted + '">' + missing + ' step' + (missing > 1 ? 's have' : ' has') + ' no target yet and ' + (missing > 1 ? 'are' : 'is') + ' left out of these hours.</p>';
+  const ssq = r.shipStation && typeof r.shipStation === 'object' ? { orders: Number(r.shipStation.orders) || 0, units: Number(r.shipStation.units) || 0, at: str_(r.shipStation.at, 40) } : null;
+  if (ssq && ssq.orders) html += '<p style="font:14px Arial,sans-serif;margin:6px 0">ShipStation' + (ssq.at ? ' at ' + esc_(ssq.at) : '') + ': <b>' + num_(ssq.orders) + ' orders</b> (' + num_(ssq.units) + ' units) awaiting shipment.</p>';
   if (behind) html += '<p style="font:14px Arial,sans-serif;margin:6px 0">Furthest behind: <b>' + esc_(behind.name) + '</b>, oldest order ' + esc_(behind.oldest) + ' (' + daysTxt(behind.days) + ' waiting).</p>';
   if (products.length) {
     const anyOld = products.some(p => p.oldest);
@@ -303,7 +314,7 @@ function emailReport_(r) {
   if (res) {
     text += 'YESTERDAY · ' + res.label + '\nOutput vs target: ' + pct_(res.productivity) + ' (goal ' + res.goal + '%)\nHours worked: ' + (res.worked ? hrs_(res.worked) : '—') + '\n';
     if (res.techs.length) text += res.techs.map(t => '  ' + t.name + ': worked ' + (t.worked ? hrs_(t.worked) : '—') + ', ' + pct_(t.worked ? t.earned / t.worked : null) + ' of target').join('\n') + '\n';
-    if (res.products.length) text += 'Shipped\n' + res.products.map(p => '  ' + p.name + ': ' + num_(p.finished) + ' units' + (p.orders != null ? ' in ' + num_(p.orders) + (p.orders === 1 ? ' order' : ' orders') : '') + (p.started != null ? ', ' + num_(p.started) + ' started' : '') + (p.planned != null ? ' (' + num_(p.planned) + ' planned)' : '')).join('\n') + '\n';
+    if (res.products.length) text += 'Shipped\n' + res.products.map(p => '  ' + p.name + ': ' + num_(p.finished) + ' units' + (p.orders != null ? ' in ' + num_(p.orders) + (p.orders === 1 ? ' order' : ' orders') : '') + (p.started != null ? ', ' + num_(p.started) + ' started' : '') + (p.planned != null ? ' (' + num_(p.planned) + ' planned)' : '') + (p.ssUnits != null ? ' · ShipStation ' + num_(p.ssUnits) + ' units' + (p.ssOrders != null ? ' / ' + num_(p.ssOrders) + ' orders' : '') : '')).join('\n') + '\n';
     if (res.notStarted.length) text += res.notStarted.map(x => 'PLANNED BUT NOT LOGGED: ' + num_(x.planned) + ' ' + x.name + ' planned, ' + num_(x.started) + ' logged at ' + x.step).join('\n') + '\n';
     if (res.carry.length) text += 'Carried over\n' + res.carry.map(c => '  ' + c.name + ': ' + num_(c.open) + ' open' + (c.waiting ? ', waiting at ' + c.waiting : '') + (c.note ? ' · ' + c.note : '')).join('\n') + '\n';
     text += '\nTODAY · ' + label + '\n';
@@ -311,6 +322,7 @@ function emailReport_(r) {
   text += 'Labor hours: ' + hrs_(labor) + ' (incl. overhead)\nPeople needed: ' + num_(people, 1) + '\nPrinter hours: ' + (printer ? hrs_(printer) : '—') + (cap ? ' of ' + hrs_(cap) + ' available' : '') + '\n';
   if (pools.length) text += pools.map(x => '  ' + x.name + ' (' + x.products + '): ' + hrs_(x.hours) + ' of ' + hrs_(x.cap) + ' h' + (!x.cap || x.hours > x.cap ? ' · OVER CAPACITY' : '')).join('\n') + '\n';
   text += '\n';
+  if (ssq && ssq.orders) text += 'ShipStation' + (ssq.at ? ' at ' + ssq.at : '') + ': ' + num_(ssq.orders) + ' orders (' + num_(ssq.units) + ' units) awaiting shipment\n';
   if (behind) text += 'Furthest behind: ' + behind.name + ', oldest order ' + behind.oldest + ' (' + daysTxt(behind.days) + ' waiting)\n\n';
   if (products.length) text += 'Planned units\n' + products.map(p => '  ' + p.name + ': ' + (p.units ? num_(p.units) : '—') + (p.oldest ? '  · oldest order ' + p.oldest + ' (' + daysTxt(p.days) + ')' : '')).join('\n') + '\n\n';
   if (steps.length) text += 'Hours by step\n' + steps.map(x => '  ' + x.product + ' · ' + x.step + ': ' + hrs_(x.hours) + ' h').join('\n') + '\n';
@@ -339,7 +351,7 @@ function parseResults_(x) {
   const goal = Math.min(200, Math.max(1, Number(x.goal) || 95));
   const techs = (Array.isArray(x.techs) ? x.techs : []).slice(0, 30).map(t => ({ name: str_(t.name, 60), worked: n(t.worked), earned: n(t.earned), logged: n(t.logged) })).filter(t => t.name && (t.worked || t.earned || t.logged));
   const opt = v => v == null || v === '' ? null : n(v);
-  const products = (Array.isArray(x.products) ? x.products : []).slice(0, 30).map(p => ({ name: str_(p.name, 60), finished: n(p.finished), planned: opt(p.planned), orders: opt(p.orders), started: opt(p.started) })).filter(p => p.name && (p.finished || p.planned || p.started));
+  const products = (Array.isArray(x.products) ? x.products : []).slice(0, 30).map(p => ({ name: str_(p.name, 60), finished: n(p.finished), planned: opt(p.planned), orders: opt(p.orders), started: opt(p.started), ssUnits: opt(p.ssUnits), ssOrders: opt(p.ssOrders) })).filter(p => p.name && (p.finished || p.planned || p.started || p.ssUnits));
   const steps = (Array.isArray(x.steps) ? x.steps : []).slice(0, 12).map(s => ({ product: str_(s.product, 60), step: str_(s.step, 80), units: s.units == null ? null : n(s.units), expected: opt(s.expected), earned: n(s.earned) })).filter(s => s.earned > 0);
   const notStarted = (Array.isArray(x.notStarted) ? x.notStarted : []).slice(0, 20).map(t => ({ name: str_(t.name, 60), planned: n(t.planned), started: n(t.started), step: str_(t.step, 60) || 'the first step' })).filter(t => t.name && t.planned > 0);
   const carry = (Array.isArray(x.carry) ? x.carry : []).slice(0, 30).map(c => ({ name: str_(c.name, 60), open: n(c.open), note: str_(c.note, 200), waiting: str_(c.waiting, 160), hours: n(c.hours) })).filter(c => c.name && c.open > 0);
@@ -359,6 +371,166 @@ function getPlan_(date) {
     if (rows[i][2] === 'day' && d === date) { try { return { ok: true, plan: JSON.parse(rows[i][9] || '{}'), sentAt: rows[i][0] instanceof Date ? rows[i][0].getTime() : null }; } catch (e) { return { ok: true, plan: null }; } }
   }
   return { ok: true, plan: null };
+}
+
+// ---------- ShipStation import ----------
+// Reads orders awaiting shipment and the last few days of shipments from ShipStation (API v1, read only),
+// sorts each line item into a tracker product, and keeps the result on the ShipStation tab.
+// The key and secret live only in Script Properties: SHIPSTATION_KEY, SHIPSTATION_SECRET.
+const SS_BASE = 'https://ssapi.shipstation.com';
+const SS_SHIP_DAYS = 5;            // days of shipments kept for the shipped check
+const SS_MIN_REFRESH_MS = 60000;   // a refresh from the page at most once a minute
+
+function ssGet_(path) {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('SHIPSTATION_KEY'), secret = props.getProperty('SHIPSTATION_SECRET');
+  if (!key || !secret) throw new Error('ShipStation isn\'t set up: add SHIPSTATION_KEY and SHIPSTATION_SECRET in the script\'s Project Settings → Script Properties.');
+  const opts = { headers: { Authorization: 'Basic ' + Utilities.base64Encode(key.trim() + ':' + secret.trim()) }, muteHttpExceptions: true };
+  for (let tries = 0; tries < 4; tries++) {
+    const res = UrlFetchApp.fetch(SS_BASE + path, opts), code = res.getResponseCode();
+    if (code === 429) {   // 40 requests a minute per key; wait for the window to reset
+      const h = res.getHeaders(), wait = Number(h['X-Rate-Limit-Reset'] || h['x-rate-limit-reset']) || 10;
+      Utilities.sleep(Math.min(60, wait + 1) * 1000); continue;
+    }
+    if (code === 401 || code === 403) throw new Error('ShipStation turned down the API key. Check SHIPSTATION_KEY and SHIPSTATION_SECRET in Script Properties, and that the key hasn\'t expired.');
+    if (code >= 500 && tries < 3) { Utilities.sleep(2000); continue; }
+    if (code >= 300) throw new Error('ShipStation answered ' + code + ' for ' + path.split('?')[0] + '.');
+    return JSON.parse(res.getContentText() || 'null');
+  }
+  throw new Error('ShipStation is busy (rate limit). Try again in a minute.');
+}
+
+// Which product a ShipStation line item is. Returns { id, mult } or { skip: true } or null (not recognised).
+function ssClassify_(sku, name, overrides) {
+  const S = String(sku || '').trim(), N = String(name || '').trim();
+  const o = overrides[S.toUpperCase()] || overrides['name:' + N.toLowerCase()];
+  if (o === 'ignore') return { skip: true };
+  const rolls = /\((\d+)\s*rolls?\)|\b(\d+)\s*-?\s*(?:rolls|pk|pack)\b/i.exec(N), mult = rolls ? Number(rolls[1] || rolls[2]) || 1 : 1;
+  if (o) return { id: o, mult: mult };
+  const u = S.toUpperCase(), n = N.replace(/artsy\s*canvas/ig, ' ').toLowerCase();
+  if (/chlorine|muriatic|\bpool\b|\bspa\b|hot tub/.test(n)) return { skip: true };
+  if (/^B\d/.test(u)) return { id: 'bows', mult: 1 };
+  if (/^R\d/.test(u)) return { id: 'ribbon', mult: 1 };
+  if (/^(K-)?W\d/.test(u) || /^BUN-/.test(u)) return { id: 'wrap_single', mult: mult };
+  if (/\bbows?\b/.test(n)) return { id: 'bows', mult: 1 };
+  if (/ribbon/.test(n)) return { id: 'ribbon', mult: 1 };
+  if (/wrapping paper|gift wrap/.test(n)) return { id: 'wrap_single', mult: mult };
+  if (/poster|matte/.test(n)) return { id: 'poster', mult: 1 };
+  if (/canvas/.test(n)) return { id: 'canvas', mult: 1 };
+  if (/decal|wallpaper|vinyl|sticker/.test(n)) return { id: 'vinyl', mult: 1 };
+  return null;
+}
+
+function ssDistributor_(storeName, cfg) {
+  const m = (cfg.ssStores || {})[storeName];
+  if (m && typeof m === 'object') return { ignore: !!m.ignore, distributor: str_(m.distributor || storeName, 60) };
+  if (/two guys/i.test(storeName)) return { ignore: true, distributor: storeName };
+  const hit = (cfg.distributors || []).find(d => d && storeName.toLowerCase().indexOf(String(d).toLowerCase()) >= 0);
+  return { ignore: false, distributor: hit || storeName };
+}
+
+function ymdTz_(d) { return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+function importShipStation_() {
+  const cfg = getConfig_().config || {};
+  const known = {}; (cfg.products || []).forEach(p => { if (!p.overhead) known[p.id] = p.name; });
+  const overrides = {}; Object.keys(cfg.ssSkus || {}).forEach(k => { overrides[k.indexOf('name:') === 0 ? 'name:' + k.slice(5).toLowerCase() : k.toUpperCase()] = cfg.ssSkus[k]; });
+  const stores = {};
+  (ssGet_('/stores?showInactive=false') || []).forEach(s => { const d = ssDistributor_(String(s.storeName || ''), cfg); stores[s.storeId] = { id: s.storeId, name: String(s.storeName || ''), distributor: d.distributor, ignore: d.ignore, awaiting: 0 }; });
+  const unmatched = {};
+  const miss = (it, store, why) => { const k = (it.sku || '') + '|' + (it.name || ''); const u = unmatched[k] || (unmatched[k] = { sku: str_(it.sku, 40), name: str_(it.name, 120), store: store, qty: 0, why: why }); u.qty += Number(it.quantity) || 0; };
+
+  // orders awaiting shipment
+  const awaiting = {}, lines = [];
+  let page = 1, pages = 1, totalOrders = 0;
+  do {
+    const r = ssGet_('/orders?orderStatus=awaiting_shipment&pageSize=500&page=' + page) || {};
+    pages = Number(r.pages) || 1;
+    (r.orders || []).forEach(o => {
+      const st = stores[(o.advancedOptions || {}).storeId] || { name: 'Unknown store', distributor: 'Unknown store', ignore: false, awaiting: 0 };
+      if (st.ignore) return;
+      st.awaiting++;
+      const date = String(o.orderDate || '').slice(0, 10), seen = {};
+      let counted = false;
+      (o.items || []).forEach(it => {
+        if (it.adjustment || !(Number(it.quantity) > 0)) return;
+        const c = ssClassify_(it.sku, it.name, overrides);
+        if (c && c.skip) return;
+        if (!c) return miss(it, st.name, 'not recognised');
+        if (!known[c.id]) return miss(it, st.name, 'no product "' + c.id + '" in Setup');
+        const units = Number(it.quantity) * c.mult, a = awaiting[c.id] || (awaiting[c.id] = { orders: 0, units: 0, oldest: '', byDist: {} });
+        a.units += units; a.byDist[st.distributor] = (a.byDist[st.distributor] || 0) + units;
+        if (!seen[c.id]) { seen[c.id] = 1; a.orders++; }
+        if (date && (!a.oldest || date < a.oldest)) a.oldest = date;
+        counted = true;
+        lines.push([String(o.orderNumber || ''), date, st.name, st.distributor, String(it.sku || ''), String(it.name || ''), Number(it.quantity), c.id, units]);
+      });
+      if (counted) totalOrders++;
+    });
+    page++;
+  } while (page <= pages && page <= 20);
+
+  // recent shipments, one store at a time (shipments don't say which store they came from)
+  const end = new Date(), start = new Date(end.getTime() - SS_SHIP_DAYS * 86400000), shipped = {};
+  Object.keys(stores).forEach(id => {
+    const st = stores[id]; if (st.ignore) return;
+    let p = 1, ps = 1;
+    do {
+      const r = ssGet_('/shipments?storeId=' + id + '&shipDateStart=' + ymdTz_(start) + '&shipDateEnd=' + ymdTz_(end) + '&includeShipmentItems=true&pageSize=500&page=' + p) || {};
+      ps = Number(r.pages) || 1;
+      (r.shipments || []).forEach(sh => {
+        if (sh.voided) return;
+        const day = String(sh.shipDate || '').slice(0, 10), seen = {};
+        if (!day) return;
+        (sh.shipmentItems || []).forEach(it => {
+          if (!(Number(it.quantity) > 0)) return;
+          const c = ssClassify_(it.sku, it.name, overrides);
+          if (!c || c.skip || !known[c.id]) return;
+          const d = shipped[day] || (shipped[day] = {}), a = d[c.id] || (d[c.id] = { orders: 0, units: 0 });
+          a.units += Number(it.quantity) * c.mult;
+          if (!seen[c.id]) { seen[c.id] = 1; a.orders++; }
+        });
+      });
+      p++;
+    } while (p <= ps && p <= 10);
+  });
+
+  const summary = { ok: true, fetchedAt: Date.now(), orders: totalOrders, awaiting: awaiting, shipped: shipped,
+    stores: Object.keys(stores).map(k => stores[k]).sort((a, b) => a.name.localeCompare(b.name)),
+    unmatched: Object.keys(unmatched).map(k => unmatched[k]).sort((a, b) => b.qty - a.qty).slice(0, 40) };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName('ShipStation');
+  if (!sh) sh = ss.insertSheet('ShipStation');
+  sh.clearContents();
+  sh.getRange('A1').setValue('Last ShipStation import (written by the script; don\'t edit)').setFontWeight('bold');
+  sh.getRange('A2').setValue(JSON.stringify(summary));
+  const head = ['orderNumber', 'orderDate', 'store', 'distributor', 'sku', 'name', 'quantity', 'product', 'units'];
+  sh.getRange(4, 1, 1, head.length).setValues([head]).setFontWeight('bold');
+  if (lines.length) sh.getRange(5, 1, lines.length, head.length).setValues(lines);
+  return summary;
+}
+
+function ssStatus_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ShipStation');
+  if (!sh) return { ok: true, summary: null };
+  try { return { ok: true, summary: JSON.parse(sh.getRange('A2').getValue() || 'null') }; } catch (e) { return { ok: true, summary: null }; }
+}
+function ssRefresh_() {
+  const cur = ssStatus_().summary;
+  if (cur && Date.now() - (Number(cur.fetchedAt) || 0) < SS_MIN_REFRESH_MS && getConfig_().configUpdatedAt < Number(cur.fetchedAt)) return { ok: true, summary: cur, cached: true };
+  const lock = LockService.getDocumentLock(); lock.waitLock(60000);   // not the entries lock, so saving keeps working meanwhile
+  try { return { ok: true, summary: importShipStation_() }; } finally { lock.releaseLock(); }
+}
+
+/** Runs every morning once installShipStationSchedule has been run. */
+function shipStationDaily() { importShipStation_(); }
+
+/** Run once from the editor: imports now (approve the permissions it asks for) and schedules the import daily at 6 AM. */
+function installShipStationSchedule() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'shipStationDaily').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('shipStationDaily').timeBased().everyDays(1).atHour(6).create();
+  const s = importShipStation_();
+  Logger.log('Imported ' + s.orders + ' orders awaiting shipment from ' + s.stores.length + ' stores. Daily import set for 6 AM.');
 }
 
 /** Run once from the editor after pasting this version, to allow the script to send email as you. */

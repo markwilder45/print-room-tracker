@@ -78,6 +78,24 @@ timeclock; everything else comes from the floor log for that date.
   the group that's over capacity (script version 7 for the email table).
 - The forecast now uses the planned units at every step (the old learned step ratios are off).
 
+## ShipStation import (script version 11)
+
+The sheet's script reads ShipStation each morning at 6 AM (read only, API v1) and keeps the result on the `ShipStation` tab:
+orders awaiting shipment by product, store and oldest order date, plus the last 5 days of shipments.
+
+- **Key:** the API key and secret live only in the script's Project Settings → Script Properties as `SHIPSTATION_KEY` and
+  `SHIPSTATION_SECRET`, never in this repo or the page. After pasting version 11, run `installShipStationSchedule` once from the
+  editor and approve the permissions; it imports right away and sets the daily run.
+- **Sorting items:** SKUs starting W, K-W or BUN- are wrapping paper singles (units = rolls, so "(3 Rolls)" counts 3), R is
+  ribbons, B is bows. Other items go by name: poster, canvas, decal/wallpaper/vinyl. Pool supplies are skipped. Anything else is
+  listed as not counted on the Forecast tab, where a product can be picked for it (saved as `ssSkus` in the setup).
+- **Stores:** Setup → ShipStation stores maps each store to a distributor or ignores it (Two Guys Print Shop is ignored by default).
+- **Forecast:** Waiting in ShipStation shows orders, units, units already started (carry-over) and new units. Fill planned units
+  copies the new units, orders and oldest order date into Planned units (done automatically on the Day view when they're empty).
+  Email orders are added on top by hand.
+- **Shipped check:** Yesterday's results show units / orders ShipStation shipped next to Pack & ship, flagged when ShipStation shipped more.
+  Only shipments with a ShipStation label are counted.
+
 ## Raw data
 
 The `Entries` tab has one row per task: date, start, end (epoch ms plus readable times), minutes, employee,

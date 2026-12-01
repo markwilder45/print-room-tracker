@@ -380,6 +380,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
         <div class="section"><h3>Units done vs expected</h3><div class="tablewrap"><table id="resSteps"></table></div><p class="note">Expected is what the target rate would produce in the time logged on that step.</p><p class="note" id="resUnrated"></p></div>
       </div>
       <h2 style="font-size:20px;margin-top:6px" id="fcTodayHead">Today's forecast</h2>
+      <div class="section" id="ssBox" hidden></div>
       <div class="grid2">
         <div class="section">
           <h3>Planned units <span class="optional" style="font-size:12px">(new work; carried-over units are added automatically)</span></h3>
@@ -437,6 +438,12 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
             <label class="f">Count carry-over from<input id="setCarry" type="date"></label>
           </div>
           <p class="note">Productive hours leave out breaks and meetings. Forecast staffing divides labor hours by this number.</p>
+        </div>
+        <div class="card" id="ssCard" hidden>
+          <h3>ShipStation stores</h3>
+          <div class="tablewrap"><table id="ssStores"></table></div>
+          <div id="ssRules" class="section" style="gap:6px"></div>
+          <p class="note">Each morning's import counts orders awaiting shipment by product and store. Ignored stores aren't counted. Changes apply at the next import after you save.</p>
         </div>
       </div>
       <div class="section">
@@ -553,7 +560,7 @@ async function connect(){
     serverTime = d.serverTime; scriptVersion = Number(d.scriptVersion) || 1; applyConfig(d.config);
     $$(".pauseonly").forEach(el => el.hidden = scriptVersion < 2 || mode !== "manual");
     online = true; hideStatus(); $("#gate").hidden = true; $("#app").hidden = false;
-    renderAll(); startPolling(); loadResPlan();
+    renderAll(); startPolling(); loadResPlan(); loadShipStation(false);
   } catch(err) {
     if (err.message !== "Passcode needed") showStatus("Couldn't load the log: " + err.message, "bad");
   }
@@ -1199,8 +1206,9 @@ function computeResults(date){
       started: done.filter(e => e.productId === p.id && e.stepId === p.steps[0]?.id).reduce((a, e) => a + (Number(e.qty) || 0), 0),
       finished: shipped.reduce((a, e) => a + (Number(e.qty) || 0), 0),
       orders: withOrders.length ? withOrders.reduce((a, e) => a + (ordersOf(e) || 0), 0) : null,
-      planned: resPlan && resPlanFor === date ? (Number(resPlan[p.id]) || null) : null };
-  }).filter(x => x.finished || x.planned || x.started);
+      planned: resPlan && resPlanFor === date ? (Number(resPlan[p.id]) || null) : null,
+      ...ssShippedFor(date, p.id) };
+  }).filter(x => x.finished || x.planned || x.started || x.ssUnits);
   const sum = k => list.reduce((a, t) => a + t[k], 0);
   return { date, techs: list, worked: sum("worked"), logged: sum("logged"), earned: sum("earned"), products: prods,
     steps: Object.values(steps).sort((a, b) => b.earned - a.earned), unrated: Object.values(unrated) };
@@ -1284,15 +1292,17 @@ function renderResults(){
   R.techs.forEach((t, i) => { const set = (id, h) => { const el = document.getElementById(id); if (el) el.innerHTML = h; };
     set(`rp-${i}`, pctPill(t.worked ? t.earned / t.worked : null)); });
   if ($("#rw-total")) { $("#rw-total").textContent = fmtNum(R.worked, 2); $("#rp-total").innerHTML = pctPill(prodty); }
-  const anyPlan = R.products.some(x => x.planned != null), anyOrders = R.products.some(x => x.orders != null);
+  const anyPlan = R.products.some(x => x.planned != null), anyOrders = R.products.some(x => x.orders != null), anySS = ssCovers(date);
   $("#resProducts").innerHTML = !R.products.length ? `<tbody><tr><td><div class="empty">Nothing started or shipped on ${esc(label)}.</div></td></tr></tbody>` :
-    `<thead><tr><th>Product</th>${anyPlan ? `<th class="n">Planned</th>` : ""}<th class="n">Started</th><th class="n">Shipped</th>${anyOrders ? `<th class="n">Orders</th>` : ""}</tr></thead><tbody>` +
-    R.products.map(x => `<tr><td><span class="sw" style="background:${colorVar(prod(x.id))}"></span>${esc(x.name)}</td>${anyPlan ? `<td class="n">${x.planned == null ? "—" : fmtNum(x.planned)}</td>` : ""}<td class="n">${fmtNum(x.started)}</td><td class="n"><b>${fmtNum(x.finished)}</b></td>${anyOrders ? `<td class="n">${x.orders == null ? "—" : fmtNum(x.orders)}</td>` : ""}</tr>`).join("") + `</tbody>`;
+    `<thead><tr><th>Product</th>${anyPlan ? `<th class="n">Planned</th>` : ""}<th class="n">Started</th><th class="n">Shipped</th>${anyOrders ? `<th class="n">Orders</th>` : ""}${anySS ? `<th class="n" title="Units / orders with a ShipStation label that day">ShipStation</th>` : ""}</tr></thead><tbody>` +
+    R.products.map(x => { const short = anySS && (x.ssUnits || 0) > x.finished;
+      return `<tr><td><span class="sw" style="background:${colorVar(prod(x.id))}"></span>${esc(x.name)}</td>${anyPlan ? `<td class="n">${x.planned == null ? "—" : fmtNum(x.planned)}</td>` : ""}<td class="n">${fmtNum(x.started)}</td><td class="n"><b>${fmtNum(x.finished)}</b></td>${anyOrders ? `<td class="n">${x.orders == null ? "—" : fmtNum(x.orders)}</td>` : ""}${anySS ? `<td class="n"${short ? ` style="color:var(--bad);font-weight:700" title="ShipStation shipped more than Pack &amp; ship logged"` : ""}>${x.ssUnits == null ? "0" : fmtNum(x.ssUnits) + " / " + fmtNum(x.ssOrders)}</td>` : ""}</tr>`; }).join("") + `</tbody>`;
+  const shortList = anySS ? R.products.filter(x => (x.ssUnits || 0) > x.finished) : [];
   $("#resSteps").innerHTML = !R.steps.length ? `<tbody><tr><td><div class="empty">No hands-on work logged on ${esc(label)}.</div></td></tr></tbody>` :
     `<thead><tr><th>Product</th><th>Step</th><th class="n">Done</th><th class="n">Expected</th><th class="n">Pace</th></tr></thead><tbody>` +
     R.steps.slice(0, 10).map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.step)}</td><td class="n">${x.units == null ? "—" : fmtNum(x.units)}</td><td class="n">${x.expected == null ? "—" : fmtNum(x.expected, 1)}</td><td class="n">${x.expected ? pctPill(x.units / x.expected) : "—"}</td></tr>`).join("") + `</tbody>`;
   const ns = notStarted(R);
-  $("#resPlanWarn").innerHTML = ns.map(x => `<div class="banner warn">${fmtNum(x.planned)} ${esc(x.name)} were planned for ${esc(label)}, but ${x.started ? "only " + fmtNum(x.started) : "none"} were logged at ${esc(x.step)}. If they were queued, log them on the Floor log under <b>Past times</b> so they're tracked and carried over.</div>`).join("");
+  $("#resPlanWarn").innerHTML = shortList.map(x => `<div class="banner warn">ShipStation shows ${fmtNum(x.ssUnits)} ${esc(x.name)} shipped on ${esc(label)} (${fmtNum(x.ssOrders)} order${x.ssOrders === 1 ? "" : "s"}), but Pack &amp; ship logged ${fmtNum(x.finished)}. If the rest went out, log them, or clear them under Carried over as shipped.</div>`).join("") + ns.map(x => `<div class="banner warn">${fmtNum(x.planned)} ${esc(x.name)} were planned for ${esc(label)}, but ${x.started ? "only " + fmtNum(x.started) : "none"} were logged at ${esc(x.step)}. If they were queued, log them on the Floor log under <b>Past times</b> so they're tracked and carried over.</div>`).join("");
   $("#resUnrated").textContent = R.unrated.length ? `No target in Setup yet, so these aren't counted: ${R.unrated.map(u => `${u.product} · ${u.step}${u.units ? ` (${fmtNum(u.units)})` : ""}`).join(", ")}.` : "";
   renderCarry();
 }
@@ -1355,7 +1365,7 @@ function resultsForReport(){
   return { label: parseYmd(date).toLocaleDateString("en-US", { weekday:"short", month:"short", day:"numeric" }), goal: goalPct(),
     worked: R.worked, earned: R.earned, logged: R.logged,
     techs: R.techs.filter(t => t.worked || t.earned || t.logged).map(t => ({ name: t.name, worked: t.worked, earned: t.earned, logged: t.logged })),
-    products: R.products.map(x => ({ name: x.name, started: x.started, finished: x.finished, planned: x.planned, orders: x.orders })),
+    products: R.products.map(x => ({ name: x.name, started: x.started, finished: x.finished, planned: x.planned, orders: x.orders, ssUnits: ssCovers(date) ? (x.ssUnits || 0) : null, ssOrders: ssCovers(date) ? (x.ssOrders || 0) : null })),
     steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned })),
     unrated: R.unrated.slice(0, 12),
     notStarted: notStarted(R).map(x => ({ name: x.name, planned: x.planned, started: x.started, step: x.step })),
@@ -1372,10 +1382,14 @@ $("#resTechs").addEventListener("input", ev => {
 $("#resDate").addEventListener("change", () => { clearing = null; renderResults(); renderForecastOut(); loadResPlan(); if (!$("#emailPanel").hidden) openEmailPanel(); });
 
 function renderForecast(){
+  if (fcPeriod === "day" && ssData && !ssAutoFilled && $("#fcDate").value === todayStr() && !Object.values(fcPlan).some(v => v !== "" && v != null)) {
+    ssAutoFilled = true; if (ssFill(false)) toast("Planned units filled from ShipStation");
+  }
   const anyPer = products().some(p => !p.overhead && p.steps.some(perOrder));
   $("#fcInputs").innerHTML = `<thead><tr><th>Product</th><th class="n">Planned units</th>${anyPer ? `<th class="n" title="Leave blank to estimate from units">Orders</th>` : ""}<th>Oldest order</th><th class="n">Waiting</th><th class="n">Avg / ${fcPeriod}</th></tr></thead><tbody>` +
     products().filter(p=>!p.overhead).map(p => `<tr><td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)}</td><td class="n"><input type="number" min="0" step="1" inputmode="numeric" id="fc-${esc(p.id)}" data-fc="${esc(p.id)}" value="${fcPlan[p.id] ?? ""}" style="width:90px;text-align:right" aria-label="Planned units for ${esc(p.name)}"></td>${anyPer ? `<td class="n">${p.steps.some(perOrder) ? `<input type="number" min="0" step="1" inputmode="numeric" id="fcr-${esc(p.id)}" data-fcr="${esc(p.id)}" value="${fcOrders[p.id] ?? ""}" placeholder="${plannedOrders(p) || ""}" style="width:76px;text-align:right" aria-label="Planned orders for ${esc(p.name)}">` : `<span class="note">—</span>`}</td>` : ""}<td><input type="date" id="fco-${esc(p.id)}" data-fco="${esc(p.id)}" value="${esc(fcOldest[p.id] || "")}" max="${esc($("#fcDate").value || todayStr())}" style="width:150px" aria-label="Oldest order date for ${esc(p.name)}"></td><td class="n" id="fcw-${esc(p.id)}">${waitingHTML(p.id)}</td><td class="n">${fmtNum(avgVolume(p))}</td></tr>`).join("") + `</tbody>`;
   renderForecastOut();
+  renderShipStation();
   $("#resSection").hidden = fcPeriod !== "day";
   $("#fcTodayHead").textContent = fcPeriod === "day" ? "Today's forecast" : `Forecast for the ${fcPeriod}`;
   if (fcPeriod === "day") renderResults();
@@ -1456,7 +1470,8 @@ function buildReport(){
     sentBy: $("#emailBy").value || "", note: $("#emailNote").value.trim(), pageUrl,
     date: $("#fcDate").value || todayStr(),
     plan: fcPeriod === "day" ? Object.fromEntries(products().filter(p => !p.overhead && Number(fcPlan[p.id]) > 0).map(p => [p.id, Number(fcPlan[p.id])])) : {},
-    results: fcPeriod === "day" && scriptVersion >= 5 ? resultsForReport() : null
+    results: fcPeriod === "day" && scriptVersion >= 5 ? resultsForReport() : null,
+    shipStation: fcPeriod === "day" && ssData?.fetchedAt ? { orders: ssData.orders || 0, units: Object.values(ssData.awaiting || {}).reduce((a, x) => a + (x.units || 0), 0), at: ssWhen() } : null
   };
 }
 function openEmailPanel(){
@@ -1519,6 +1534,7 @@ function renderSetup(){
   const mails = draft.reportEmails || [];
   $("#mailChips").innerHTML = mails.length ? mails.map((n,i)=>`<span class="chipx">${esc(n)}<button type="button" aria-label="Remove ${esc(n)}" data-rm-mail="${i}">×</button></span>`).join("") : `<span class="note">No one yet.</span>`;
   $("#setHrs").value = draft.productiveHoursPerPerson; $("#setDays").value = draft.workdaysPerWeek; $("#setGoal").value = draft.productivityGoal ?? 95; $("#setCarry").value = draft.carryStart || "";
+  renderSsSetup();
   if (!renderSetup.opened && draft.products[0]) { openProducts.add(draft.products[0].id); renderSetup.opened = true; }
   $("#prodEditor").innerHTML = draft.products.map((p,pi) => `<details data-prod="${esc(p.id)}" ${openProducts.has(p.id)?"open":""}><summary><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)} <span class="note">· ${p.steps.length} steps</span></summary>
     <div class="tablewrap" style="margin-top:8px"><table class="stepgrid"><thead><tr><th>Order</th><th>Step</th><th>Kind</th><th title="Ask the tech which printer this was for">Printer?</th><th class="n">${p.overhead?"Hours / day":"Target / hr"}</th>${p.overhead?"":`<th class="n">Share</th><th>Counts volume</th><th title="What the target counts: units, or orders (for packing)">Target counts</th>`}<th></th></tr></thead><tbody>
@@ -1646,8 +1662,98 @@ $("#newEmp").addEventListener("keydown", e => { if (e.key==="Enter") { e.prevent
 $("#newDist").addEventListener("keydown", e => { if (e.key==="Enter") { e.preventDefault(); addFromInput("#newDist","distributors"); } });
 $("#btnSaveSetup").addEventListener("click", async () => {
   if (!online || !draft) return toast("Not connected to the sheet.");
-  try { await api({ action:"saveConfig", config: draft }, "POST"); setupDirty=false; applyConfig(structuredClone(draft)); renderAll(); $("#setupMsg").textContent=""; toast("Setup saved"); }
+  const ssKey = c => JSON.stringify([c?.ssStores || {}, c?.ssSkus || {}]), ssChanged = ssKey(config) !== ssKey(draft);
+  try { await api({ action:"saveConfig", config: draft }, "POST"); setupDirty=false; applyConfig(structuredClone(draft)); renderAll(); $("#setupMsg").textContent=""; toast("Setup saved"); if (ssChanged) loadShipStation(true); }
   catch(err){ $("#setupMsg").textContent = "Couldn't save: " + err.message; }
+});
+
+// ---------- ShipStation (script version 11) ----------
+// The sheet's script imports orders awaiting shipment and recent shipments each morning; the page reads that summary.
+let ssData = null, ssErr = "", ssBusy = false, ssAutoFilled = false, ssUnOpen = false;
+async function loadShipStation(refresh){
+  if (!online || scriptVersion < 11) return;
+  if (refresh) { ssBusy = true; ssErr = ""; renderShipStation(); }
+  try { const d = await api({ action: refresh ? "ssRefresh" : "ssStatus" }, refresh ? "POST" : undefined); ssData = d.summary || null; ssErr = ""; if (refresh && d.cached) toast("ShipStation was checked less than a minute ago"); }
+  catch (err) { if (err.message !== "Passcode needed") ssErr = err.message; }
+  ssBusy = false;
+  if (view === "forecast" && !$("#view-forecast").contains(document.activeElement)) renderForecast(); else renderShipStation();
+  if (view === "setup" && !setupDirty) renderSetup();
+}
+function ssWhen(){
+  if (!ssData?.fetchedAt) return "";
+  const d = new Date(ssData.fetchedAt), t = fmtTime(+d);
+  return ymd(d) === todayStr() ? t : d.toLocaleDateString("en-US", { month:"short", day:"numeric" }) + ", " + t;
+}
+// shipments are kept for the last 5 days before the import
+function ssCovers(date){ return !!ssData?.shipped && !!date && date >= ymd(addDays(new Date(ssData.fetchedAt), -5)) && date <= ymd(new Date(ssData.fetchedAt)); }
+function ssShippedFor(date, pid){ const x = ssCovers(date) ? ssData.shipped[date]?.[pid] : null; return x ? { ssUnits: x.units, ssOrders: x.orders } : {}; }
+function ssRows(){ return products().filter(p => !p.overhead && ssData?.awaiting?.[p.id]).map(p => ({ p, ...ssData.awaiting[p.id] })); }
+// units already started (carried over from yesterday) are in ShipStation too, so they're taken off the new work
+function ssOpenFor(pid){ const date = $("#resDate").value; return date ? (computeCarry(date).find(c => c.id === pid)?.open || 0) : 0; }
+function ssFill(render = true){
+  const rows = ssRows(); if (!rows.length) return false;
+  for (const r of rows) {
+    const units = Math.max(0, r.units - ssOpenFor(r.p.id));
+    fcPlan[r.p.id] = units;
+    if (r.p.steps.some(perOrder)) fcOrders[r.p.id] = units ? Math.max(1, Math.round(r.orders * units / r.units)) : 0;
+    if (r.oldest) fcOldest[r.p.id] = r.oldest;
+  }
+  try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); } catch {}
+  if (render) renderForecast();
+  return true;
+}
+function renderShipStation(){
+  const box = $("#ssBox"); box.hidden = scriptVersion < 11 || fcPeriod !== "day"; if (box.hidden) return;
+  if (box.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;   // don't redraw under someone picking
+  const rows = ssRows(), un = ssData?.unmatched || [], fc = $("#fcDate").value || todayStr();
+  let h = `<div class="head"><div><h3>Waiting in ShipStation</h3><p class="note">${ssData ? `${fmtNum(ssData.orders || 0)} order${ssData.orders === 1 ? "" : "s"} awaiting shipment · checked ${esc(ssWhen())}${ymd(new Date(ssData.fetchedAt)) !== todayStr() ? ` <span class="pill warn">not today</span>` : ""}` : ssErr ? "" : "Not imported yet. Press Refresh."}</p></div>
+    <div class="row"><button class="b small" type="button" id="btnSsRefresh" ${ssBusy ? "disabled" : ""}>${ssBusy ? "Checking ShipStation…" : "Refresh"}</button><button class="b small" type="button" id="btnSsFill" ${rows.length ? "" : "disabled"}>Fill planned units</button></div></div>`;
+  if (ssErr) h += `<div class="banner bad">${esc(ssErr)}</div>`;
+  if (rows.length) h += `<div class="tablewrap"><table><thead><tr><th>Product</th><th class="n">Orders</th><th class="n">Units</th><th class="n" title="Started on an earlier day and carried over">Already started</th><th class="n">New units</th><th>Oldest order</th><th class="n">Waiting</th><th>Stores</th></tr></thead><tbody>` +
+    rows.map(r => { const open = Math.min(r.units, ssOpenFor(r.p.id)), d = r.oldest ? Math.max(0, Math.round((parseYmd(fc) - parseYmd(r.oldest)) / 86400000)) : null;
+      return `<tr><td><span class="sw" style="background:${colorVar(r.p)}"></span>${esc(r.p.name)}</td><td class="n">${fmtNum(r.orders)}</td><td class="n">${fmtNum(r.units)}</td><td class="n">${open ? fmtNum(open) : "—"}</td><td class="n"><b>${fmtNum(r.units - open)}</b></td><td>${r.oldest ? esc(parseYmd(r.oldest).toLocaleDateString("en-US", { month:"short", day:"numeric" })) : "—"}</td><td class="n">${d == null ? "—" : `<span class="pill ${d >= 3 ? "bad" : d >= 2 ? "warn" : "good"}">${d === 0 ? "today" : d + (d === 1 ? " day" : " days")}</span>`}</td><td class="note">${esc(Object.entries(r.byDist || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${fmtNum(v)}`).join(" · "))}</td></tr>`; }).join("") + `</tbody></table></div>
+    <p class="note">Fill planned units uses the new units (ShipStation minus units already started), its orders and oldest order date. Add email orders on top.</p>`;
+  else if (ssData) h += `<div class="empty">No orders awaiting shipment for the tracker's products.</div>`;
+  if (un.length) h += `<details id="ssUn" ${ssUnOpen ? "open" : ""}><summary class="note" style="cursor:pointer">${un.length} item${un.length === 1 ? "" : "s"} in ShipStation not counted. Pick a product to count ${un.length === 1 ? "it" : "them"}</summary>
+    <div class="tablewrap" style="margin-top:6px"><table><thead><tr><th>Item</th><th>SKU</th><th>Store</th><th class="n">Qty</th><th>Count as</th></tr></thead><tbody>` +
+    un.map((u, i) => `<tr><td>${esc(u.name)}${/Setup/.test(u.why) ? ` <span class="note">(${esc(u.why)})</span>` : ""}</td><td class="mono">${esc(u.sku || "—")}</td><td>${esc(u.store)}</td><td class="n">${fmtNum(u.qty)}</td><td><select id="ssu-${i}" data-ssu="${i}" style="width:auto" aria-label="Count ${esc(u.name)} as">${opt("", "Not counted")}${products().filter(p => !p.overhead).map(p => opt(p.id, p.name)).join("")}${opt("ignore", "Ignore (not ours)")}</select></td></tr>`).join("") + `</tbody></table></div></details>`;
+  box.innerHTML = h;
+}
+$("#ssBox").addEventListener("toggle", ev => { if (ev.target.id === "ssUn") ssUnOpen = ev.target.open; }, true);
+$("#ssBox").addEventListener("click", ev => {
+  if (ev.target.id === "btnSsRefresh") loadShipStation(true);
+  else if (ev.target.id === "btnSsFill") { ssFill(); toast("Planned units filled from ShipStation"); }
+});
+$("#ssBox").addEventListener("change", async ev => {
+  const i = ev.target.dataset.ssu; if (i == null || !ev.target.value) return;
+  const u = ssData?.unmatched?.[+i]; if (!u || !config) return;
+  const key = u.sku ? u.sku : "name:" + u.name, c = structuredClone(config);
+  c.ssSkus = { ...(c.ssSkus || {}), [key]: ev.target.value };
+  ev.target.disabled = true;
+  try { await api({ action: "saveConfig", config: c }, "POST"); applyConfig(c); if (draft && !setupDirty) draft.ssSkus = { ...c.ssSkus }; toast("Saved. Checking ShipStation again…"); loadShipStation(true); }
+  catch (err) { ev.target.disabled = false; toast("Couldn't save: " + err.message); }
+});
+function renderSsSetup(){
+  $("#ssCard").hidden = scriptVersion < 11; if (scriptVersion < 11) return;
+  const stores = ssData?.stores || [], map = draft.ssStores || {};
+  $("#ssStores").innerHTML = !stores.length ? `<tbody><tr><td><div class="empty">Stores appear after the first ShipStation import.</div></td></tr></tbody>` :
+    `<thead><tr><th>Store</th><th>Distributor</th><th>Ignore</th></tr></thead><tbody>` + stores.map((s, i) => {
+      const m = map[s.name] || {}, dist = m.distributor ?? s.distributor, ign = m.ignore ?? s.ignore;
+      const names = [...new Set([...(draft.distributors || []), s.name, dist])];
+      return `<tr><td>${esc(s.name)}</td><td><select id="sst-d-${i}" data-sst="${i}" data-k="distributor" style="width:auto" aria-label="Distributor for ${esc(s.name)}">${names.map(n => opt(n, n, n === dist)).join("")}</select></td><td><input type="checkbox" id="sst-i-${i}" data-sst="${i}" data-k="ignore" ${ign ? "checked" : ""} style="width:auto" aria-label="Ignore ${esc(s.name)}"></td></tr>`; }).join("") + `</tbody>`;
+  const rules = Object.entries(draft.ssSkus || {});
+  $("#ssRules").innerHTML = rules.length ? `<span class="optional"><b>Items you've sorted:</b></span><div class="chips">${rules.map(([k, v]) => `<span class="chipx">${esc(k.replace(/^name:/, ""))} → ${esc(v === "ignore" ? "Ignore" : prod(v)?.name || v)}<button type="button" aria-label="Remove rule for ${esc(k)}" data-rm-sku="${esc(k)}">×</button></span>`).join("")}</div>` : "";
+}
+$("#ssCard").addEventListener("change", ev => {
+  const i = ev.target.dataset.sst; if (i == null || !draft) return;
+  const s = ssData?.stores?.[+i]; if (!s) return;
+  const map = (draft.ssStores ||= {}), m = map[s.name] ||= { distributor: s.distributor, ignore: !!s.ignore };
+  if (ev.target.dataset.k === "ignore") m.ignore = ev.target.checked; else m.distributor = ev.target.value;
+  markDirty();
+});
+$("#ssCard").addEventListener("click", ev => {
+  const k = ev.target.dataset.rmSku; if (k == null || !draft?.ssSkus) return;
+  delete draft.ssSkus[k]; markDirty(); renderSetup();
 });
 
 // ---------- render ----------
