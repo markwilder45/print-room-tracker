@@ -1923,7 +1923,6 @@ function renderFormPicker_(){
   const pid = $("#fProd").value, sid = $("#fStep").value, mode = pickMode(pid, sid);
   w.hidden = !mode || (!ssData && !pickCount(formPicks));
   if (w.hidden) { w.innerHTML = ""; return; }
-  if (w.contains(document.activeElement) && document.activeElement.type !== "search" && document.activeElement.type !== "checkbox") return;
   const f = document.activeElement?.id;
   w.innerHTML = pickerHTML("form", pid, sid, formPicks);
   if (f && f.startsWith("pks-")) { const el = document.getElementById(f); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
