@@ -1419,16 +1419,21 @@ function renderForecast(){
   }
   const anyPer = products().some(p => !p.overhead && p.steps.some(perOrder));
   $("#fcInputs").innerHTML = `<thead><tr><th>Product</th><th class="n">Planned units</th>${anyPer ? `<th class="n" title="Leave blank to estimate from units">Orders</th>` : ""}<th>Oldest order</th><th class="n">Waiting</th><th class="n">Avg / ${fcPeriod}</th></tr></thead><tbody>` +
-    products().filter(p=>!p.overhead).map(p => `<tr><td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)}</td><td class="n"><input type="number" min="0" step="1" inputmode="numeric" id="fc-${esc(p.id)}" data-fc="${esc(p.id)}" value="${fcPlan[p.id] ?? ""}" style="width:90px;text-align:right" aria-label="Planned units for ${esc(p.name)}"></td>${anyPer ? `<td class="n">${p.steps.some(perOrder) ? `<input type="number" min="0" step="1" inputmode="numeric" id="fcr-${esc(p.id)}" data-fcr="${esc(p.id)}" value="${fcOrders[p.id] ?? ""}" placeholder="${plannedOrders(p) || ""}" style="width:76px;text-align:right" aria-label="Planned orders for ${esc(p.name)}">` : `<span class="note">—</span>`}</td>` : ""}<td><input type="date" id="fco-${esc(p.id)}" data-fco="${esc(p.id)}" value="${esc(fcOldest[p.id] || "")}" max="${esc($("#fcDate").value || todayStr())}" style="width:150px" aria-label="Oldest order date for ${esc(p.name)}"></td><td class="n" id="fcw-${esc(p.id)}">${waitingHTML(p.id)}</td><td class="n">${fmtNum(avgVolume(p))}</td></tr>`).join("") + `</tbody>`;
+    products().filter(p=>!p.overhead).map(p => `<tr><td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)}</td><td class="n"><input type="number" min="0" step="1" inputmode="numeric" id="fc-${esc(p.id)}" data-fc="${esc(p.id)}" value="${fcPlan[p.id] ?? ""}" style="width:90px;text-align:right" aria-label="Planned units for ${esc(p.name)}"></td>${anyPer ? `<td class="n">${p.steps.some(perOrder) ? `<input type="number" min="0" step="1" inputmode="numeric" id="fcr-${esc(p.id)}" data-fcr="${esc(p.id)}" value="${fcOrders[p.id] ?? ""}" placeholder="${plannedOrders(p) || ""}" style="width:76px;text-align:right" aria-label="Planned orders for ${esc(p.name)}">` : `<span class="note">—</span>`}</td>` : ""}<td><input type="date" id="fco-${esc(p.id)}" data-fco="${esc(p.id)}" value="${esc(oldestFor(p.id) || "")}" max="${esc($("#fcDate").value || todayStr())}" style="width:150px" aria-label="Oldest order date for ${esc(p.name)}"></td><td class="n" id="fcw-${esc(p.id)}">${waitingHTML(p.id)}</td><td class="n">${fmtNum(avgVolume(p))}</td></tr>`).join("") + `</tbody>`;
   renderForecastOut();
   renderShipStation();
   $("#resSection").hidden = fcPeriod !== "day";
   $("#fcTodayHead").textContent = fcPeriod === "day" ? "Today's forecast" : `Forecast for the ${fcPeriod}`;
   if (fcPeriod === "day") renderResults();
 }
+// With no units planned nothing is waiting, so a stored oldest-order date is shown as the report day instead.
+function oldestFor(pid){
+  if (!fcOldest[pid]) return null;
+  return Number(fcPlan[pid]) > 0 ? fcOldest[pid] : ($("#fcDate").value || todayStr());
+}
 // Calendar days from the oldest open order to the day the report is for.
 function daysWaiting(pid){
-  const o = fcOldest[pid]; if (!o) return null;
+  const o = oldestFor(pid); if (!o) return null;
   const d = Math.round((parseYmd($("#fcDate").value || todayStr()) - parseYmd(o)) / 86400000);
   return Math.max(0, d);
 }
@@ -1461,6 +1466,7 @@ $("#fcInputs").addEventListener("change", ev => {
   const id = ev.target.dataset.fco; if (!id) return;
   if (ev.target.value) fcOldest[id] = ev.target.value; else delete fcOldest[id];
   try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); } catch {}
+  if (ev.target.value && !(Number(fcPlan[id]) > 0)) { ev.target.value = oldestFor(id) || ""; toast("Enter planned units first; with none planned the oldest order shows as today"); }
   $(`#fcw-${CSS.escape(id)}`).innerHTML = waitingHTML(id);
   if (!$("#emailPanel").hidden) openEmailPanel();
 });
@@ -1469,7 +1475,10 @@ $("#fcInputs").addEventListener("input", ev => {
   fcOrders[oid] = ev.target.value === "" ? "" : Number(ev.target.value); renderForecastOut();
 });
 $("#fcInputs").addEventListener("input", ev => { const id=ev.target.dataset.fc; if (!id) return;
-  const ord = document.getElementById(`fcr-${id}`); if (ord) setTimeout(() => { const pp = prod(id); ord.placeholder = pp ? (plannedOrders(pp) || "") : ""; }, 0); fcPlan[id] = ev.target.value===""?"":Number(ev.target.value); renderForecastOut(); });
+  const ord = document.getElementById(`fcr-${id}`); if (ord) setTimeout(() => { const pp = prod(id); ord.placeholder = pp ? (plannedOrders(pp) || "") : ""; }, 0); fcPlan[id] = ev.target.value===""?"":Number(ev.target.value);
+  const oEl = document.getElementById(`fco-${id}`); if (oEl && document.activeElement !== oEl) oEl.value = oldestFor(id) || "";
+  const wEl = document.getElementById(`fcw-${id}`); if (wEl) wEl.innerHTML = waitingHTML(id);
+  renderForecastOut(); });
 $("#btnFillAvg").addEventListener("click", () => { for (const p of products()) if (!p.overhead) fcPlan[p.id] = Math.round(avgVolume(p)); renderForecast(); });
 $$("[data-period]").forEach(b => b.addEventListener("click", () => { fcPeriod=b.dataset.period; $$("[data-period]").forEach(x=>x.setAttribute("aria-pressed", String(x===b))); syncEmailButton(); renderForecast(); if (!$("#emailPanel").hidden) openEmailPanel(); }));
 
@@ -1493,7 +1502,7 @@ function buildReport(){
     printerPools: f.pools.map(pl => ({ name: pl.label, products: pl.products.join(", "), hours: pl.hours, cap: pl.cap })),
     hoursPerPerson: hpp, missingSteps: f.missing,
     products: products().filter(p => !p.overhead && (Number(fcPlan[p.id]) || fcOldest[p.id])).map(p => {
-      const units = Number(fcPlan[p.id]) || 0, oldest = fcOldest[p.id] || null, d = daysWaiting(p.id);
+      const units = Number(fcPlan[p.id]) || 0, oldest = oldestFor(p.id), d = daysWaiting(p.id);
       // a sheet script older than version 4 ignores the date fields, so fold them into the name there
       if (scriptVersion < 4 && oldest) return { name: `${p.name} (oldest order ${parseYmd(oldest).toLocaleDateString("en-US",{month:"short",day:"numeric"})}, ${d} days)`, units: units || 0.0001 };
       return { name: p.name, units, oldest, daysWaiting: d };
