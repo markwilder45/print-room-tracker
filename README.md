@@ -110,6 +110,16 @@ orders awaiting shipment by product, store and oldest order date, plus the last 
 - **Imports** run hourly from 6 AM through 5 PM once `installShipStationSchedule` has been run again.
 - **Carry-over start time:** Setup's carry-over date can carry a start time (`carryStartAt`); entries before it that day aren't carried.
 
+## Hours worked from the timeclock (script version 18)
+
+The Forecast tab's **Pull hours from timeclock** button runs the HR timesheet query (the same one the v2 pipeline uses for
+RAW Hours) for the Yesterday's results date and fills each tech's Worked hours: Location = Print only, break rows left out, split
+night shifts counted on the day they started. Typed numbers can still override.
+
+- The database login lives only in the script's Script Properties: `DB_URL` (for example `jdbc:mysql://HOST:3306/DATABASE`),
+  `DB_USER`, `DB_PASSWORD`. Run `testPullHours` once from the editor to approve the connection and check yesterday's hours.
+- The date is passed to the query as a bound parameter, never pasted into the SQL.
+
 ## Raw data
 
 The `Entries` tab has one row per task: date, start, end (epoch ms plus readable times), minutes, employee,

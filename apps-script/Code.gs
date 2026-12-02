@@ -584,13 +584,39 @@ function installShipStationSchedule() {
 
 
 // ---------- Hours worked from the timeclock (script version 18) ----------
-// Runs the HR timesheet query against the database for one day and keeps the Print location only:
+// Runs the HR timesheet query against the database for one day (from = to = the day) and keeps the Print location only:
 // each person's hours are the sum of their Print segments that day. Breaks have no location, so they're left out.
 // Connection details live only in Script Properties: DB_URL (jdbc:mysql://host:3306/database), DB_USER, DB_PASSWORD.
 const HOURS_LOCATION = 'Print';
-// The RAW Hours query: one row per timeclock segment, columns
-// Employee ID, Employee Name, Date, Location, Position/Break, Start, End, Duration. {{hours_from}} and {{hours_to}} are yyyy-MM-dd.
-const HOURS_SQL = '';   // filled in from the v2 pipeline's RAW Hours query
+// The v2 pipeline's RAW Hours query (names and hours only): one row per timeclock segment. A split night shift
+// is counted on the day it started. :hours_from and :hours_to are bound as yyyy-MM-dd parameters.
+const HOURS_SQL = [
+  "SELECT COALESCE(NULLIF(TRIM(u.emp_id), ''), '-') AS `Employee ID`,",
+  "       CONCAT(u.first_name, ' ', u.last_name) AS `Employee Name`,",
+  "       DATE_FORMAT(COALESCE(ts.workday_start_time, ts.start_time), '%e-%b-%y') AS `Date`,",
+  "       COALESCE(l.name, '-') AS `Location`,",
+  "       CASE WHEN ts.break_id IS NOT NULL THEN CONCAT('Break: ', b.title) ELSE CONCAT('Position: ', p.title) END AS `Position/Break`,",
+  "       DATE_FORMAT(ts.start_time, '%l:%i %p') AS `Start`,",
+  "       DATE_FORMAT(ts.end_time, '%l:%i %p') AS `End`,",
+  "       ROUND(TIMESTAMPDIFF(SECOND, ts.start_time, ts.end_time) / 3600, 2) AS `Duration`,",
+  "       ts.start_time AS sort_start",
+  "FROM mv_time_sheets ts",
+  "INNER JOIN mv_users u ON u.id = ts.user_id",
+  "LEFT JOIN mv_positions p ON p.id = ts.position_id",
+  "LEFT JOIN mv_locations l ON l.id = p.location_id",
+  "LEFT JOIN mv_breaks b ON b.id = ts.break_id",
+  "LEFT JOIN mv_time_clocks tc ON tc.id = ts.time_clock_id",
+  "WHERE ts.start_time >= DATE_SUB(:hours_from, INTERVAL 2 DAY)",
+  "  AND ts.start_time < DATE_ADD(:hours_to, INTERVAL 3 DAY)",
+  "  AND DATE(COALESCE(",
+  "        (SELECT COALESCE(pc.workday_start_time, pc.start_time)",
+  "         FROM mv_time_clocks pc",
+  "         WHERE pc.user_id = tc.user_id AND pc.id <> tc.id",
+  "           AND TIMESTAMPDIFF(HOUR, pc.start_time, pc.end_time) < 16",
+  "           AND pc.end_time BETWEEN DATE_SUB(tc.start_time, INTERVAL 2 MINUTE) AND DATE_ADD(tc.start_time, INTERVAL 2 MINUTE)",
+  "         ORDER BY pc.id DESC LIMIT 1),",
+  "        ts.workday_start_time, ts.start_time)) BETWEEN :hours_from AND :hours_to"
+].join('\n');
 
 function hoursDb_() {
   const p = PropertiesService.getScriptProperties();
@@ -598,26 +624,12 @@ function hoursDb_() {
   if (!url || !user || !pass) throw new Error('Hours can\'t be pulled yet: add DB_URL, DB_USER and DB_PASSWORD in the script\'s Project Settings → Script Properties.');
   return Jdbc.getConnection(url, user, pass);
 }
-function hoursSql_(from, to) {
-  if (!HOURS_SQL) throw new Error('The hours query hasn\'t been added to the script yet.');
-  return HOURS_SQL.replace(/\{\{\s*hours_from\s*\}\}/g, from).replace(/\{\{\s*hours_to\s*\}\}/g, to);
-}
-// '1-Dec-26', '2026-12-01' or a Date → 'yyyy-MM-dd'
-function hoursYmd_(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  const t = String(v || '').trim();
-  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t); if (m) return m[1] + '-' + m[2] + '-' + m[3];
-  m = /^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/.exec(t);
-  if (m) { const mon = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[2].toLowerCase()) / 3 + 1; if (mon < 1) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + ('0' + mon).slice(-2) + '-' + ('0' + m[1]).slice(-2); }
-  return '';
-}
 // rows: [name, date, location, position, duration]
 function printHours_(rows, date) {
   const by = {};
   rows.forEach(r => {
     if (String(r[2] || '').trim().toLowerCase() !== HOURS_LOCATION.toLowerCase()) return;
     if (/^\s*break/i.test(String(r[3] || ''))) return;
-    if (hoursYmd_(r[1]) !== date) return;
     const name = String(r[0] || '').trim(), h = Number(r[4]);
     if (!name || !isFinite(h) || h <= 0) return;
     by[name] = (by[name] || 0) + h;
@@ -628,7 +640,11 @@ function pullHours_(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Pick a date first.');
   const conn = hoursDb_(), rows = [];
   try {
-    const st = conn.createStatement(), rs = st.executeQuery(hoursSql_(date, date)), md = rs.getMetaData(), n = md.getColumnCount();
+    // named parameters become ? placeholders, bound in order; the date has already been checked as yyyy-MM-dd
+    const names = [], sql = HOURS_SQL.replace(/:(hours_from|hours_to)\b/g, (m, k) => { names.push(k); return '?'; });
+    const st = conn.prepareStatement(sql);
+    names.forEach((k, i) => st.setString(i + 1, date));
+    const rs = st.executeQuery(), md = rs.getMetaData(), n = md.getColumnCount();
     const col = {}; for (let i = 1; i <= n; i++) col[String(md.getColumnLabel(i)).toLowerCase()] = i;
     const at = (label, fallback) => col[label] || fallback;
     const cName = at('employee name', 2), cDate = at('date', 3), cLoc = at('location', 4), cPos = at('position/break', 5), cDur = at('duration', 8);
