@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 17;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday
+const SCRIPT_VERSION = 18;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday, 18 = pull hours worked from the timeclock
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -44,6 +44,7 @@ function handle_(req) {
       case 'getPlan':     return json_(getPlan_(String(req.date || '')));
       case 'ssStatus':    return json_(ssStatus_());
       case 'ssRefresh':   return json_(ssRefresh_());
+      case 'pullHours':   return json_(pullHours_(String(req.date || '')));
       case 'ping':       return json_({ ok: true, serverTime: Date.now(), scriptVersion: SCRIPT_VERSION });
       default:           return json_({ ok: false, error: 'Unknown action' });
     }
@@ -579,6 +580,70 @@ function installShipStationSchedule() {
   ScriptApp.newTrigger('shipStationHourly').timeBased().everyHours(1).create();
   const s = importShipStation_();
   Logger.log('Imported ' + s.orders + ' orders awaiting shipment from ' + s.stores.length + ' stores. Import set for every hour, ' + SS_FIRST_HOUR + ' AM to ' + (SS_LAST_HOUR - 12) + ' PM.');
+}
+
+
+// ---------- Hours worked from the timeclock (script version 18) ----------
+// Runs the HR timesheet query against the database for one day and keeps the Print location only:
+// each person's hours are the sum of their Print segments that day. Breaks have no location, so they're left out.
+// Connection details live only in Script Properties: DB_URL (jdbc:mysql://host:3306/database), DB_USER, DB_PASSWORD.
+const HOURS_LOCATION = 'Print';
+// The RAW Hours query: one row per timeclock segment, columns
+// Employee ID, Employee Name, Date, Location, Position/Break, Start, End, Duration. {{hours_from}} and {{hours_to}} are yyyy-MM-dd.
+const HOURS_SQL = '';   // filled in from the v2 pipeline's RAW Hours query
+
+function hoursDb_() {
+  const p = PropertiesService.getScriptProperties();
+  const url = p.getProperty('DB_URL'), user = p.getProperty('DB_USER'), pass = p.getProperty('DB_PASSWORD');
+  if (!url || !user || !pass) throw new Error('Hours can\'t be pulled yet: add DB_URL, DB_USER and DB_PASSWORD in the script\'s Project Settings → Script Properties.');
+  return Jdbc.getConnection(url, user, pass);
+}
+function hoursSql_(from, to) {
+  if (!HOURS_SQL) throw new Error('The hours query hasn\'t been added to the script yet.');
+  return HOURS_SQL.replace(/\{\{\s*hours_from\s*\}\}/g, from).replace(/\{\{\s*hours_to\s*\}\}/g, to);
+}
+// '1-Dec-26', '2026-12-01' or a Date → 'yyyy-MM-dd'
+function hoursYmd_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const t = String(v || '').trim();
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t); if (m) return m[1] + '-' + m[2] + '-' + m[3];
+  m = /^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/.exec(t);
+  if (m) { const mon = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[2].toLowerCase()) / 3 + 1; if (mon < 1) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + ('0' + mon).slice(-2) + '-' + ('0' + m[1]).slice(-2); }
+  return '';
+}
+// rows: [name, date, location, position, duration]
+function printHours_(rows, date) {
+  const by = {};
+  rows.forEach(r => {
+    if (String(r[2] || '').trim().toLowerCase() !== HOURS_LOCATION.toLowerCase()) return;
+    if (/^\s*break/i.test(String(r[3] || ''))) return;
+    if (hoursYmd_(r[1]) !== date) return;
+    const name = String(r[0] || '').trim(), h = Number(r[4]);
+    if (!name || !isFinite(h) || h <= 0) return;
+    by[name] = (by[name] || 0) + h;
+  });
+  return Object.keys(by).sort().map(n => ({ name: n, hours: Math.round(by[n] * 100) / 100 }));
+}
+function pullHours_(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Pick a date first.');
+  const conn = hoursDb_(), rows = [];
+  try {
+    const st = conn.createStatement(), rs = st.executeQuery(hoursSql_(date, date)), md = rs.getMetaData(), n = md.getColumnCount();
+    const col = {}; for (let i = 1; i <= n; i++) col[String(md.getColumnLabel(i)).toLowerCase()] = i;
+    const at = (label, fallback) => col[label] || fallback;
+    const cName = at('employee name', 2), cDate = at('date', 3), cLoc = at('location', 4), cPos = at('position/break', 5), cDur = at('duration', 8);
+    while (rs.next()) rows.push([rs.getString(cName), rs.getString(cDate), rs.getString(cLoc), rs.getString(cPos), rs.getString(cDur)]);
+    rs.close(); st.close();
+  } finally { conn.close(); }
+  const techs = printHours_(rows, date);
+  return { ok: true, date: date, techs: techs, total: Math.round(techs.reduce((a, t) => a + t.hours, 0) * 100) / 100 };
+}
+
+/** Run once from the editor after adding the DB_ properties: checks the connection and shows yesterday's Print hours. */
+function testPullHours() {
+  const d = new Date(Date.now() - 86400000), date = Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const r = pullHours_(date);
+  Logger.log('Print hours for ' + date + ': ' + (r.techs.length ? r.techs.map(t => t.name + ' ' + t.hours).join(', ') : 'none') + '.');
 }
 
 /** Run once from the editor after pasting this version, to allow the script to send email as you. */

@@ -381,7 +381,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
         </div>
         <div class="kpis" id="resKpis"></div>
         <div class="grid2">
-          <div class="section"><h3>Hours worked</h3><div class="tablewrap"><table id="resTechs"></table></div><p class="note">Enter each tech's hours from the timeclock.</p><p class="note" id="resSummary"></p></div>
+          <div class="section"><div class="head"><h3>Hours worked</h3><button class="b small" type="button" id="btnPullHours" hidden>Pull hours from timeclock</button></div><div class="tablewrap"><table id="resTechs"></table></div><p class="note" id="resHoursNote">Enter each tech's hours from the timeclock.</p><p class="note" id="resSummary"></p></div>
           <div class="section"><h3>Started and shipped</h3><div class="tablewrap"><table id="resProducts"></table></div><div id="resPlanWarn" class="section" style="gap:6px"></div></div>
         </div>
         <div class="section" id="carrySection">
@@ -1320,6 +1320,9 @@ function renderResults(){
   R.techs.forEach((t, i) => { const set = (id, h) => { const el = document.getElementById(id); if (el) el.innerHTML = h; };
     set(`rp-${i}`, pctPill(t.worked ? t.earned / t.worked : null)); });
   if ($("#rw-total")) { $("#rw-total").textContent = fmtNum(R.worked, 2); $("#rp-total").innerHTML = pctPill(prodty); }
+  $("#btnPullHours").hidden = scriptVersion < 18;
+  $("#resHoursNote").textContent = scriptVersion < 18 ? "Enter each tech's hours from the timeclock." :
+    pulledAt[date] ? `Pulled from the timeclock at ${fmtTime(pulledAt[date])}: Print hours only, breaks left out. You can still type over any number.` : "Pull hours from timeclock fills each person's Print hours for this day (breaks left out). You can still type over any number.";
   const anyPlan = R.products.some(x => x.planned != null), anyOrders = R.products.some(x => x.orders != null), anySS = ssCovers(date);
   $("#resProducts").innerHTML = !R.products.length ? `<tbody><tr><td><div class="empty">Nothing started or shipped on ${esc(label)}.</div></td></tr></tbody>` :
     `<thead><tr><th>Product</th>${anyPlan ? `<th class="n">Planned</th>` : ""}<th class="n">Started</th><th class="n">Shipped</th>${anyOrders ? `<th class="n">Orders</th>` : ""}${anySS ? `<th class="n" title="Units / orders with a ShipStation label that day">ShipStation</th>` : ""}</tr></thead><tbody>` +
@@ -1404,6 +1407,21 @@ function resultsForReport(){
     carry: C.map(c => ({ name: scriptVersion >= 8 ? c.name : `${c.name} (waiting at ${waitingText(c)})`, open: c.open, note: notes[c.id] || "",
       waiting: waitingText(c), hours: carryLines(c).reduce((a, l) => a + (l.hours || 0), 0) })) };
 }
+// Hours worked from the timeclock (script version 18): each person's Print segments for the results day, breaks left out.
+const pulledAt = {};
+$("#btnPullHours").addEventListener("click", async () => {
+  const date = $("#resDate").value, btn = $("#btnPullHours"); if (!date || !guardWrite()) return;
+  btn.disabled = true; btn.textContent = "Pulling hours…";
+  try {
+    const d = await api({ action: "pullHours", date }, "POST");
+    const w = {}; for (const t of d.techs || []) w[t.name] = Math.min(24, t.hours);
+    saveWorked(date, w); pulledAt[date] = Date.now();
+    toast(d.techs?.length ? `Pulled ${d.techs.length} ${d.techs.length === 1 ? "person" : "people"}, ${fmtNum(d.total, 2)} h in Print` : "No Print hours on the timeclock for that day");
+    $("#resTechs").dataset.names = ""; renderResults();
+    if (!$("#emailPanel").hidden) openEmailPanel();
+  } catch (err) { toast("Couldn't pull hours: " + err.message); }
+  btn.disabled = false; btn.textContent = "Pull hours from timeclock";
+});
 $("#resTechs").addEventListener("input", ev => {
   const name = ev.target.dataset.worked; if (name == null) return;
   const date = $("#resDate").value, w = workedFor(date);
