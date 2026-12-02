@@ -586,7 +586,8 @@ function installShipStationSchedule() {
 // ---------- Hours worked from the timeclock (script version 18) ----------
 // Runs the HR timesheet query against the database for one day (from = to = the day) and keeps the Print location only:
 // each person's hours are the sum of their Print segments that day. Breaks have no location, so they're left out.
-// Connection details live only in Script Properties: DB_URL (jdbc:mysql://host:3306/database), DB_USER, DB_PASSWORD.
+// Connection details live only in Script Properties: DB_HOST (port optional, or DB_PORT), DB_NAME, DB_USER, DB_PASSWORD
+// (or a full DB_URL, jdbc:mysql://host:3306/database, in place of DB_HOST and DB_NAME).
 const HOURS_LOCATION = 'Print';
 // The v2 pipeline's RAW Hours query (names and hours only): one row per timeclock segment. A split night shift
 // is counted on the day it started. :hours_from and :hours_to are bound as yyyy-MM-dd parameters.
@@ -619,9 +620,15 @@ const HOURS_SQL = [
 ].join('\n');
 
 function hoursDb_() {
-  const p = PropertiesService.getScriptProperties();
-  const url = p.getProperty('DB_URL'), user = p.getProperty('DB_USER'), pass = p.getProperty('DB_PASSWORD');
-  if (!url || !user || !pass) throw new Error('Hours can\'t be pulled yet: add DB_URL, DB_USER and DB_PASSWORD in the script\'s Project Settings → Script Properties.');
+  const p = PropertiesService.getScriptProperties(), get = k => String(p.getProperty(k) || '').trim();
+  const user = get('DB_USER'), pass = p.getProperty('DB_PASSWORD');
+  let url = get('DB_URL');
+  if (!url && get('DB_HOST') && get('DB_NAME')) {
+    const host = get('DB_HOST').replace(/^jdbc:mysql:\/\//, '').replace(/\/+$/, '');
+    url = 'jdbc:mysql://' + host + (/:\d+$/.test(host) ? '' : ':' + (get('DB_PORT') || '3306')) + '/' + get('DB_NAME');
+  }
+  const missing = [!url && 'DB_HOST and DB_NAME', !user && 'DB_USER', !pass && 'DB_PASSWORD'].filter(Boolean);
+  if (missing.length) throw new Error('Hours can\'t be pulled yet: add ' + missing.join(', ') + ' in the script\'s Project Settings → Script Properties.');
   return Jdbc.getConnection(url, user, pass);
 }
 // rows: [name, date, location, position, duration]

@@ -116,8 +116,8 @@ The Forecast tab's **Pull hours from timeclock** button runs the HR timesheet qu
 RAW Hours) for the Yesterday's results date and fills each tech's Worked hours: Location = Print only, break rows left out, split
 night shifts counted on the day they started. Typed numbers can still override.
 
-- The database login lives only in the script's Script Properties: `DB_URL` (for example `jdbc:mysql://HOST:3306/DATABASE`),
-  `DB_USER`, `DB_PASSWORD`. Run `testPullHours` once from the editor to approve the connection and check yesterday's hours.
+- The database login lives only in the script's Script Properties: `DB_HOST` (port optional, or `DB_PORT`; 3306 if not given),
+  `DB_NAME`, `DB_USER`, `DB_PASSWORD`. A full `DB_URL` (`jdbc:mysql://HOST:3306/DATABASE`) can stand in for host and name. Run `testPullHours` once from the editor to approve the connection and check yesterday's hours.
 - The date is passed to the query as a bound parameter, never pasted into the SQL.
 
 ## Raw data
