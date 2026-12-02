@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 18;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday, 18 = pull hours worked from the timeclock
+const SCRIPT_VERSION = 19;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday, 18 = pull hours worked from the timeclock, 19 = auto entries for unlogged ShipStation shipments
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -516,8 +516,10 @@ function importShipStation_() {
           if (!(Number(it.quantity) > 0)) return;
           const c = ssClassify_(it.sku, it.name, overrides);
           if (!c || c.skip || !known[c.id]) return;
-          const d = shipped[day] || (shipped[day] = {}), a = d[c.id] || (d[c.id] = { orders: 0, units: 0, ids: [] });
-          a.units += Number(it.quantity) * c.mult;
+          const d = shipped[day] || (shipped[day] = {}), a = d[c.id] || (d[c.id] = { orders: 0, units: 0, ids: [], byOrder: {} });
+          const u = Number(it.quantity) * c.mult;
+          a.units += u;
+          if (num) a.byOrder[num] = (a.byOrder[num] || 0) + u;
           if (!seen[c.id]) { seen[c.id] = 1; a.orders++; if (num && a.ids.length < 400) a.ids.push(num); }
         });
       });
@@ -528,6 +530,7 @@ function importShipStation_() {
   const summary = { ok: true, fetchedAt: Date.now(), orders: totalOrders, apiTotal: apiTotal, stale: stale, staleDays: SS_STALE_DAYS, awaiting: awaiting, shipped: shipped,
     stores: Object.keys(stores).map(k => stores[k]).sort((a, b) => a.name.localeCompare(b.name)),
     unmatched: Object.keys(unmatched).map(k => unmatched[k]).sort((a, b) => b.qty - a.qty).slice(0, 40) };
+  try { summary.autoPacked = withLock_(() => ssAutoPack_(shipped, cfg)); } catch (err) { summary.autoPackError = String(err && err.message || err); }
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName('ShipStation');
   if (!sh) sh = ss.insertSheet('ShipStation');
@@ -538,6 +541,50 @@ function importShipStation_() {
   sh.getRange(4, 1, 1, head.length).setValues([head]).setFontWeight('bold');
   if (lines.length) { sh.getRange(5, 1, lines.length, 2).setNumberFormat('@'); sh.getRange(5, 5, lines.length, 1).setNumberFormat('@'); sh.getRange(5, 1, lines.length, head.length).setValues(lines); }
   return summary;
+}
+
+
+// Orders ShipStation labelled on a past day that nobody logged at the finishing step (Pack & ship, Package) get one entry
+// per product and day, made by "ShipStation (auto)" with no time: the units and orders count as shipped, but no one's
+// time or hours change. Only days before today, from the carry-over start date, so the floor has the whole day to log.
+// The entry id is fixed per day and product, so it's made once; deleting it keeps it deleted.
+const SS_AUTO_NAME = 'ShipStation (auto)';
+function ssAutoPack_(shipped, cfg) {
+  const today = ymdTz_(new Date()), from = cfg.carryStart || today, tz = Session.getScriptTimeZone();
+  const prods = {}; (cfg.products || []).forEach(p => { if (!p.overhead && p.completeStep) prods[p.id] = p; });
+  const exists = {}, packed = {}, loose = {};
+  allRows_().map(rowToEntry_).forEach(e => {
+    if (/^ss-auto-/.test(String(e.id))) exists[e.id] = true;   // deleted ones too
+    if (e.deleted) return;
+    const p = prods[e.productId]; if (!p || e.stepId !== p.completeStep) return;
+    let pk = null; try { pk = e.picks ? JSON.parse(e.picks) : null; } catch (err) { pk = null; }
+    const nums = pk ? Object.keys(pk) : [];
+    nums.forEach(n => { (packed[p.id] || (packed[p.id] = {}))[n] = true; });
+    const l = loose[e.date + '|' + p.id] || (loose[e.date + '|' + p.id] = { units: 0, orders: 0 });
+    l.units += Math.max(0, (Number(e.qty) || 0) - nums.reduce((a, n) => a + (Number(pk[n]) || 0), 0));   // logged by hand, not tied to an order
+    l.orders += Math.max(0, (Number(e.orders) || 0) - nums.length);
+  });
+  const made = [];
+  Object.keys(shipped).forEach(day => {
+    if (day < from || day >= today) return;
+    Object.keys(shipped[day]).forEach(pid => {
+      const p = prods[pid], id = 'ss-auto-' + day + '-' + pid; if (!p || exists[id]) return;
+      const by = shipped[day][pid].byOrder || {}, miss = Object.keys(by).filter(n => !(packed[pid] || {})[n]).sort();
+      let units = miss.reduce((a, n) => a + by[n], 0), orders = miss.length;
+      const l = loose[day + '|' + pid] || { units: 0, orders: 0 };
+      if (!units || l.units >= units) return;                   // already covered by units logged by hand that day
+      const partly = l.units > 0;
+      units -= l.units; orders = Math.max(1, orders - l.orders);
+      const noon = Utilities.parseDate(day + ' 12:00', tz, 'yyyy-MM-dd HH:mm').getTime();
+      const stepName = ((p.steps || []).find(x => x.id === p.completeStep) || {}).name || p.completeStep;
+      const picks = {}; miss.forEach(n => { picks[n] = by[n]; });
+      upsert_({ id: id, date: day, start: noon, end: noon, employee: SS_AUTO_NAME, productId: pid, stepId: p.completeStep, kind: 'labor',
+        qty: units, orders: orders, picks: partly ? null : picks,
+        note: ('Labelled in ShipStation, not logged at ' + stepName + ': ' + miss.map(n => '#' + n).join(', ')).slice(0, 200) });
+      made.push({ date: day, product: pid, units: units, orders: orders });
+    });
+  });
+  return made;
 }
 
 function ssStatus_() {

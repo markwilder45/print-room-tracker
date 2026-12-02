@@ -110,6 +110,14 @@ orders awaiting shipment by product, store and oldest order date, plus the last 
 - **Imports** run hourly from 6 AM through 5 PM once `installShipStationSchedule` has been run again.
 - **Carry-over start time:** Setup's carry-over date can carry a start time (`carryStartAt`); entries before it that day aren't carried.
 
+## Auto entries for unlogged shipments (script version 19)
+
+When ShipStation shows an order labelled on a past day (from the carry-over start date, never today) and no one logged it at that
+product's finishing step (Pack & ship, or Package for ribbons and bows), the import adds one entry per product and day: employee
+"ShipStation (auto)", no time (0 minutes), the missing units and orders, the order numbers ticked and listed in the note. Units logged
+by hand that day without order ticks count against it first. Its id is `ss-auto-<date>-<product>`, so it's made once, and deleting it
+keeps it deleted. Its units count as shipped and toward the department's output vs target, but it isn't a tech and has no hours.
+
 ## Hours worked from the timeclock (script version 18)
 
 The Forecast tab's **Pull hours from timeclock** button runs the HR timesheet query (the same one the v2 pipeline uses for

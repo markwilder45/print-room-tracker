@@ -545,6 +545,8 @@ const step = (pid, sid) => prod(pid)?.steps.find(s => s.id === sid);
 const colorVar = p => `var(--p${(p?.color ?? 7) % 8})`;
 function allEntries(){ return [...entries.values()].filter(e => !e.deleted); }
 const finished = () => allEntries().filter(e => e.end);
+// Made by the sheet's script for orders ShipStation labelled that nobody logged at the finishing step: units count, no time.
+const AUTO_EMP = "ShipStation (auto)", isAuto = e => e.employee === AUTO_EMP;
 function applyEntry(e){ if (!e || !e.id) return; if (e.deleted) entries.delete(e.id); else entries.set(e.id, e); }
 function applyConfig(c){
   if (!c) return;
@@ -934,7 +936,7 @@ function renderLog(){
   if (!rows.length) { $("#logTable").innerHTML = `<tbody><tr><td><div class="empty">Nothing finished on this day yet. Stopped timers and past-time entries show up here.</div></td></tr></tbody>`; $("#logSummary").textContent=""; return; }
   $("#logTable").innerHTML = `<thead><tr><th>Time</th><th>Who</th><th>Product</th><th>Step</th><th class="n">Units</th><th class="n">Orders</th><th class="n">Min</th><th class="n">Units/hr</th><th>Detail</th><th></th></tr></thead><tbody>` +
     rows.map(e => { const p=prod(e.productId), s=step(e.productId,e.stepId), h=hoursOf(e), rate = e.qty && h ? e.qty/h : null;
-      return `<tr><td class="mono">${fmtTime(e.start)}–${fmtTime(e.end)}${e.pausedMs ? `<br><span class="note">${fmtElapsed(e.pausedMs)} paused</span>` : ""}</td>
+      return `<tr><td class="mono">${isAuto(e) ? `<span class="note">no time</span>` : `${fmtTime(e.start)}–${fmtTime(e.end)}`}${e.pausedMs ? `<br><span class="note">${fmtElapsed(e.pausedMs)} paused</span>` : ""}</td>
       <td>${e.kind==="machine" ? `<span class="pill machine">${esc(e.printer||"printer")}</span>` : esc(e.employee)}</td>
       <td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p?.name||e.productId)}</td>
       <td>${CLEAR[e.stepId] ? `<span class="pill">Cleared</span> ${esc(CLEAR[e.stepId])}` : esc(s?.name||e.stepId)}</td><td class="n">${fmtNum(e.qty)}</td><td class="n">${ordersOf(e) != null ? fmtNum(ordersOf(e)) : `<span class="note">—</span>`}</td><td class="n">${fmtNum(h*60)}</td><td class="n">${rate?fmtNum(rate,1):"—"}</td>
@@ -958,7 +960,7 @@ $("#btnExport").addEventListener("click", async () => {
   const rows = finished().sort((a,b)=>a.start-b.start);
   const q = v => `"${String(v ?? "").replace(/"/g,'""')}"`;
   const lines = [["Date","Start","End","Minutes worked","Minutes paused","Employee","Product","Step","Kind","Units","Orders","Distributor","Printer","Note"].join(",")]
-    .concat(rows.map(e => [e.date, new Date(e.start).toLocaleTimeString(), new Date(e.end).toLocaleTimeString(), (hoursOf(e)*60).toFixed(1), ((Number(e.pausedMs)||0)/60000).toFixed(1), e.employee, prod(e.productId)?.name||e.productId, (CLEAR[e.stepId] ? "Cleared: " + CLEAR[e.stepId] : step(e.productId,e.stepId)?.name||e.stepId), e.kind, e.qty ?? "", e.orders ?? "", e.distributor, e.printer, e.note].map(q).join(",")));
+    .concat(rows.map(e => [e.date, isAuto(e) ? "" : new Date(e.start).toLocaleTimeString(), isAuto(e) ? "" : new Date(e.end).toLocaleTimeString(), (hoursOf(e)*60).toFixed(1), ((Number(e.pausedMs)||0)/60000).toFixed(1), e.employee, prod(e.productId)?.name||e.productId, (CLEAR[e.stepId] ? "Cleared: " + CLEAR[e.stepId] : step(e.productId,e.stepId)?.name||e.stepId), e.kind, e.qty ?? "", e.orders ?? "", e.distributor, e.printer, e.note].map(q).join(",")));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type:"text/csv" }));
   a.download = `print-room-log-${todayStr()}.csv`; document.body.appendChild(a); a.click();
@@ -1088,7 +1090,7 @@ $$("[data-metric]").forEach(b => { b.setAttribute("aria-pressed", String(b.datas
 // ---------- time study ----------
 function rates(days, emp){
   const since = ymd(addDays(new Date(), -days+1));
-  const es = finished().filter(e => e.date >= since && (!emp || e.employee===emp));
+  const es = finished().filter(e => e.date >= since && (!emp || e.employee===emp) && !isAuto(e));   // auto entries have units but no time
   const out = {};
   for (const e of es) { const k=e.productId+"|"+e.stepId; const r = out[k] ||= {units:0,hours:0,n:0}; const c = workCount(e, step(e.productId, e.stepId)); if (c>0) { r.units+=c; r.hours+=hoursOf(e); r.n++; } else if (prod(e.productId)?.overhead) { r.hours+=hoursOf(e); r.n++; } }
   for (const r of Object.values(out)) r.rate = r.hours>0 && r.units>0 ? r.units/r.hours : null;
@@ -1194,10 +1196,11 @@ const saveWorked = (date, obj) => lsSet("prt.worked." + date, obj);
 const carryNotesFor = date => lsGet("prt.carry." + date);
 function computeResults(date){
   const worked = workedFor(date), techs = {}, steps = {}, unrated = {};
+  const autoT = { name: AUTO_EMP, worked: 0, logged: 0, earned: 0 };   // counts toward the department, isn't a person
   const tech = n => techs[n] ||= { name: n, worked: Number(worked[n]) || 0, logged: 0, earned: 0 };
   for (const e of finished().filter(e => e.date === date && e.kind === "labor")) {
     const p = prod(e.productId), s = step(e.productId, e.stepId); if (!p || !s || s.kind === "machine") continue;
-    const h = hoursOf(e), t = tech(e.employee || "No name");
+    const h = hoursOf(e), t = isAuto(e) ? autoT : tech(e.employee || "No name");
     t.logged += h;
     let earned = 0;
     if (p.overhead) earned = h;                                         // maintenance, clean-up: credited at time logged
@@ -1227,7 +1230,7 @@ function computeResults(date){
       ...ssShippedFor(date, p.id) };
   }).filter(x => x.finished || x.planned || x.started || x.ssUnits);
   const sum = k => list.reduce((a, t) => a + t[k], 0);
-  return { date, techs: list, worked: sum("worked"), logged: sum("logged"), earned: sum("earned"), products: prods,
+  return { date, techs: list, worked: sum("worked"), logged: sum("logged"), earned: sum("earned") + autoT.earned, products: prods,
     steps: Object.values(steps).sort((a, b) => b.earned - a.earned), unrated: Object.values(unrated) };
 }
 // Work in progress, carried day to day from the start date in Setup.
