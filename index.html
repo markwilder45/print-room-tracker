@@ -1183,7 +1183,7 @@ function computeForecast(){
 }
 // ---------- yesterday's results ----------
 const goalPct = () => Number(config?.productivityGoal) || 95;
-let resPlan = null, resPlanFor = null;   // planned units from the day report sent for the results date
+let resPlan = null, resPlanFor = null, resPlanOldest = null, resPlanLoaded = false;   // planned units (and oldest order dates) from the day report sent for the results date
 function prevWorkday(d){
   let x = addDays(d, -1);
   if ((config?.workdaysPerWeek || 5) <= 5) while (x.getDay() === 0 || x.getDay() === 6) x = addDays(x, -1);
@@ -1335,8 +1335,7 @@ function renderResults(){
   $("#resSteps").innerHTML = !R.steps.length ? `<tbody><tr><td><div class="empty">No hands-on work logged on ${esc(label)}.</div></td></tr></tbody>` :
     `<thead><tr><th>Product</th><th>Step</th><th class="n">Done</th><th class="n">Expected</th><th class="n">Pace</th></tr></thead><tbody>` +
     R.steps.slice(0, 10).map(x => `<tr><td>${esc(x.product)}</td><td>${esc(x.step)}</td><td class="n">${x.units == null ? "—" : fmtNum(x.units)}</td><td class="n">${x.expected == null ? "—" : fmtNum(x.expected, 1)}</td><td class="n">${x.expected ? pctPill(x.units / x.expected) : "—"}</td></tr>`).join("") + `</tbody>`;
-  const ns = notStarted(R);
-  $("#resPlanWarn").innerHTML = shortList.map(x => `<div class="banner warn">ShipStation shows ${fmtNum(x.ssUnits)} ${esc(x.name)} shipped on ${esc(label)} (${fmtNum(x.ssOrders)} order${x.ssOrders === 1 ? "" : "s"}), but Pack &amp; ship logged ${fmtNum(x.finished)}. If the rest went out, log them, or clear them under Carried over as shipped.</div>`).join("") + ns.map(x => `<div class="banner warn">${fmtNum(x.planned)} ${esc(x.name)} were planned for ${esc(label)}, but ${x.started ? "only " + fmtNum(x.started) : "none"} were logged at ${esc(x.step)}. If they were queued, log them on the Floor log under <b>Past times</b> so they're tracked and carried over.</div>`).join("");
+  $("#resPlanWarn").innerHTML = shortList.map(x => `<div class="banner warn">ShipStation shows ${fmtNum(x.ssUnits)} ${esc(x.name)} shipped on ${esc(label)} (${fmtNum(x.ssOrders)} order${x.ssOrders === 1 ? "" : "s"}), but Pack &amp; ship logged ${fmtNum(x.finished)}. If the rest went out, log them, or clear them under Carried over as shipped.</div>`).join("");
   const SK = stuckOrders();
   $("#resStuck").innerHTML = !SK.length ? "" : `<h3 style="margin-top:10px">Started, not shipped (2+ days)</h3><div class="tablewrap"><table><thead><tr><th>Order</th><th>Product</th><th class="n">Units</th><th>Started</th><th class="n">Days</th></tr></thead><tbody>` +
     SK.map(t => `<tr><td class="mono">#${esc(t.order)}</td><td>${esc(t.product)}</td><td class="n">${fmtNum(t.units)}</td><td>${esc(t.started)}</td><td class="n"><span class="pill ${t.days >= 3 ? "bad" : "warn"}">${t.days} days</span></td></tr>`).join("") + `</tbody></table></div>`;
@@ -1345,10 +1344,6 @@ function renderResults(){
 }
 // Planned but not logged: planned units well above what was logged at the first step usually means
 // the work was queued without a Prep/Queue/Label entry, so carry-over can't see it.
-function notStarted(R){
-  return R.products.filter(x => x.planned > 0 && x.planned - (x.started || 0) >= 3 && (x.started || 0) < x.planned / 2)
-    .map(x => ({ id: x.id, name: x.name, planned: x.planned, started: x.started || 0, step: prod(x.id)?.steps[0]?.name || "the first step" }));
-}
 function renderCarry(){
   const date = $("#resDate").value, C = computeCarry(date), notes = carryNotesFor(date);
   if (!config?.carryStart) { $("#carrySection").hidden = true; return; }
@@ -1391,9 +1386,10 @@ $("#resCarry").addEventListener("click", async ev => {
   } catch (err) { ev.target.disabled = false; $("#cc-msg").textContent = "Couldn't clear: " + err.message; }
 });
 async function loadResPlan(){
-  const date = $("#resDate").value; resPlan = null; resPlanFor = date;
-  if (!online || scriptVersion < 5 || !date) return;
-  try { const d = await api({ action: "getPlan", date }); if (resPlanFor === date) { resPlan = d.plan || null; renderResults(); } } catch {}
+  const date = $("#resDate").value; resPlan = null; resPlanOldest = null; resPlanFor = date;
+  if (!online || scriptVersion < 5 || !date) { resPlanLoaded = true; return; }
+  try { const d = await api({ action: "getPlan", date }); if (resPlanFor === date) { resPlan = d.plan || null; resPlanOldest = d.oldest || null; renderResults(); } } catch {}
+  if (resPlanFor === date) { resPlanLoaded = true; if (view === "forecast" && !$("#view-forecast").contains(document.activeElement)) renderForecast(); }
 }
 function resultsForReport(){
   const date = $("#resDate").value; if (!date) return null;
@@ -1406,7 +1402,6 @@ function resultsForReport(){
     steps: R.steps.slice(0, 10).map(x => ({ product: x.product, step: x.step, units: x.units, expected: x.expected, earned: x.earned })),
     unrated: R.unrated.slice(0, 12),
     stuck: stuckOrders(),
-    notStarted: notStarted(R).map(x => ({ name: x.name, planned: x.planned, started: x.started, step: x.step })),
     carry: C.map(c => ({ name: scriptVersion >= 8 ? c.name : `${c.name} (waiting at ${waitingText(c)})`, open: c.open, note: notes[c.id] || "",
       waiting: waitingText(c), hours: carryLines(c).reduce((a, l) => a + (l.hours || 0), 0) })) };
 }
@@ -1435,12 +1430,10 @@ $("#resTechs").addEventListener("input", ev => {
 $("#resDate").addEventListener("change", () => { clearing = null; renderResults(); renderForecastOut(); loadResPlan(); if (!$("#emailPanel").hidden) openEmailPanel(); });
 
 function renderForecast(){
-  if (fcPeriod === "day" && ssData && !ssAutoFilled && $("#fcDate").value === todayStr() && !Object.values(fcPlan).some(v => v !== "" && v != null)) {
-    ssAutoFilled = true; if (ssFill(false)) toast("Planned units filled from ShipStation");
-  }
+  autoFillPlan();
   const anyPer = products().some(p => !p.overhead && p.steps.some(perOrder));
   $("#fcInputs").innerHTML = `<thead><tr><th>Product</th><th class="n">Planned units</th>${anyPer ? `<th class="n" title="Leave blank to estimate from units">Orders</th>` : ""}<th>Oldest order</th><th class="n">Waiting</th><th class="n">Avg / ${fcPeriod}</th></tr></thead><tbody>` +
-    products().filter(p=>!p.overhead).map(p => `<tr><td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)}</td><td class="n"><input type="number" min="0" step="1" inputmode="numeric" id="fc-${esc(p.id)}" data-fc="${esc(p.id)}" value="${fcPlan[p.id] ?? ""}" style="width:90px;text-align:right" aria-label="Planned units for ${esc(p.name)}"></td>${anyPer ? `<td class="n">${p.steps.some(perOrder) ? `<input type="number" min="0" step="1" inputmode="numeric" id="fcr-${esc(p.id)}" data-fcr="${esc(p.id)}" value="${fcOrders[p.id] ?? ""}" placeholder="${plannedOrders(p) || ""}" style="width:76px;text-align:right" aria-label="Planned orders for ${esc(p.name)}">` : `<span class="note">—</span>`}</td>` : ""}<td><input type="date" id="fco-${esc(p.id)}" data-fco="${esc(p.id)}" value="${esc(oldestFor(p.id) || "")}" max="${esc($("#fcDate").value || todayStr())}" style="width:150px" aria-label="Oldest order date for ${esc(p.name)}"></td><td class="n" id="fcw-${esc(p.id)}">${waitingHTML(p.id)}</td><td class="n">${fmtNum(avgVolume(p))}</td></tr>`).join("") + `</tbody>`;
+    products().filter(p=>!p.overhead).map(p => `<tr><td><span class="sw" style="background:${colorVar(p)}"></span>${esc(p.name)}${fcCarried[p.id] && Number(fcPlan[p.id]) > 0 && !ssRows().some(r => r.p.id === p.id) ? `<br><span class="note">includes work planned ${esc(parseYmd(fcCarried[p.id]).toLocaleDateString("en-US", { month:"short", day:"numeric" }))}, not started</span>` : ""}</td><td class="n"><input type="number" min="0" step="1" inputmode="numeric" id="fc-${esc(p.id)}" data-fc="${esc(p.id)}" value="${fcPlan[p.id] ?? ""}" style="width:90px;text-align:right" aria-label="Planned units for ${esc(p.name)}"></td>${anyPer ? `<td class="n">${p.steps.some(perOrder) ? `<input type="number" min="0" step="1" inputmode="numeric" id="fcr-${esc(p.id)}" data-fcr="${esc(p.id)}" value="${fcOrders[p.id] ?? ""}" placeholder="${plannedOrders(p) || ""}" style="width:76px;text-align:right" aria-label="Planned orders for ${esc(p.name)}">` : `<span class="note">—</span>`}</td>` : ""}<td><input type="date" id="fco-${esc(p.id)}" data-fco="${esc(p.id)}" value="${esc(oldestFor(p.id) || "")}" max="${esc($("#fcDate").value || todayStr())}" style="width:150px" aria-label="Oldest order date for ${esc(p.name)}"></td><td class="n" id="fcw-${esc(p.id)}">${waitingHTML(p.id)}</td><td class="n">${fmtNum(avgVolume(p))}</td></tr>`).join("") + `</tbody>`;
   renderForecastOut();
   renderShipStation();
   $("#resSection").hidden = fcPeriod !== "day";
@@ -1533,6 +1526,7 @@ function buildReport(){
     date: $("#fcDate").value || todayStr(),
     plan: fcPeriod === "day" ? Object.fromEntries(products().filter(p => !p.overhead && Number(fcPlan[p.id]) > 0).map(p => [p.id, Number(fcPlan[p.id])])) : {},
     results: fcPeriod === "day" && scriptVersion >= 5 ? resultsForReport() : null,
+    planOldest: fcPeriod === "day" ? Object.fromEntries(products().filter(p => Number(fcPlan[p.id]) > 0 && oldestFor(p.id)).map(p => [p.id, oldestFor(p.id)])) : null,
     shipStation: fcPeriod === "day" && ssData?.fetchedAt ? { orders: ssData.orders || 0, units: Object.values(ssData.awaiting || {}).reduce((a, x) => a + (x.units || 0), 0), at: ssWhen() } : null
   };
 }
@@ -1553,7 +1547,6 @@ function openEmailPanel(){
   else if (!units) warn = "Enter planned units first. The report would show only overhead hours.";
   else if (fcPeriod === "day" && scriptVersion < 5) warn = "Yesterday's results need the updated sheet script, so this report will go without them.";
   else if (fcPeriod === "day" && scriptVersion >= 6 && RR && RR.carry.some(c => !c.note)) warn = `Add a note under Carried over for ${RR.carry.filter(c => !c.note).map(c => c.name).join(", ")}, or clear units that aren't still waiting for Pack & ship.`;
-  else if (fcPeriod === "day" && RR && RR.notStarted.length) warn = `Planned but not logged: ${RR.notStarted.map(x => `${fmtNum(x.planned)} ${x.name} planned, ${fmtNum(x.started)} logged at ${x.step}`).join("; ")}. Log them under Past times first if they were queued, or send anyway.`;
   else if (fcPeriod === "day" && RR && !RR.worked) warn = "No hours worked entered for yesterday, so output vs target will show as —. Enter them under Yesterday's results.";
   $("#emailWarn").textContent = warn; $("#emailWarn").hidden = !warn;
   $("#btnSendEmail").disabled = !!warn && (scriptVersion < 3 || !list.length || (fcPeriod === "day" && scriptVersion >= 6 && !!RR && RR.carry.some(c => !c.note)));
@@ -1732,7 +1725,7 @@ $("#btnSaveSetup").addEventListener("click", async () => {
 
 // ---------- ShipStation (script version 11) ----------
 // The sheet's script imports orders awaiting shipment and recent shipments each morning; the page reads that summary.
-let ssData = null, ssErr = "", ssBusy = false, ssAutoFilled = false, ssUnOpen = false;
+let ssData = null, ssErr = "", ssBusy = false, ssAutoFilled = false, ssUnOpen = false, ssLoaded = false;
 // what Fill last put in each box, so a refresh can replace it without touching numbers someone typed
 let ssFilled = (() => { try { return JSON.parse(localStorage.getItem("prt.ssFilled") || "{}") || {}; } catch { return {}; } })();
 async function loadShipStation(refresh){
@@ -1740,7 +1733,7 @@ async function loadShipStation(refresh){
   if (refresh) { ssBusy = true; ssErr = ""; renderShipStation(); }
   try { const d = await api({ action: refresh ? "ssRefresh" : "ssStatus" }, refresh ? "POST" : undefined); ssData = d.summary || null; ssErr = ""; if (refresh && d.cached) toast("ShipStation was checked less than a minute ago"); if (refresh) ssReplaceFilled(); }
   catch (err) { if (err.message !== "Passcode needed") ssErr = err.message; }
-  ssBusy = false;
+  ssBusy = false; ssLoaded = true;
   if (view === "forecast" && !$("#view-forecast").contains(document.activeElement)) renderForecast(); else renderShipStation();
   if (view === "log") { renderFormPicker(); renderTimers(); }
   if (view === "setup" && !setupDirty) renderSetup();
@@ -1770,6 +1763,32 @@ function ssOpenFor(pid){
   // orders picked at the first step that are still awaiting shipment
   const aw = Object.fromEntries(ssOrders(pid).map(o => [o.n, o.units]));
   return startedOrders(pid).reduce((a, o) => a + (aw[o.n] || 0), 0);
+}
+// Today's planned units fill in once, when the boxes are empty: work planned on the last report that was never started
+// (planned minus units logged at the first step) stays planned, and ShipStation fills its products from orders not started.
+const fcCarried = {};
+function carryPlanned(){
+  if (!resPlan || resPlanFor !== $("#resDate").value) return 0;
+  const R = computeResults(resPlanFor), ss = new Set(ssRows().map(r => r.p.id));
+  let n = 0;
+  for (const p of products()) {
+    if (p.overhead || ss.has(p.id)) continue;   // ShipStation products come from their open orders instead
+    const left = (Number(resPlan[p.id]) || 0) - (R.products.find(x => x.id === p.id)?.started || 0);
+    if (left <= 0) continue;
+    fcPlan[p.id] = left; fcCarried[p.id] = resPlanFor;
+    if (resPlanOldest?.[p.id] && !fcOldest[p.id]) fcOldest[p.id] = resPlanOldest[p.id];
+    n++;
+  }
+  try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); } catch {}
+  return n;
+}
+function autoFillPlan(){
+  if (ssAutoFilled || fcPeriod !== "day" || $("#fcDate").value !== todayStr()) return;
+  if (Object.values(fcPlan).some(v => v !== "" && v != null)) { ssAutoFilled = true; return; }
+  if (!resPlanLoaded || (scriptVersion >= 11 && online && !ssLoaded)) return;   // wait for the last plan and ShipStation
+  ssAutoFilled = true;
+  const a = carryPlanned(), b = ssData ? ssFill(false) : false;
+  if (a || b) toast(a && b ? "Planned units filled from ShipStation and work not started yet" : b ? "Planned units filled from ShipStation" : "Planned units filled with work not started yet");
 }
 function ssFill(render = true){
   const rows = ssRows(); if (!rows.length) return false;

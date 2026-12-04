@@ -15,7 +15,7 @@
  */
 
 const PASSCODE = 'CHANGE-ME';   // change here to rotate; redeploy after changing
-const SCRIPT_VERSION = 19;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday, 18 = pull hours worked from the timeclock, 19 = auto entries for unlogged ShipStation shipments
+const SCRIPT_VERSION = 20;           // 2 = pause / resume, 3 = emailed forecast reports, 4 = oldest order dates, 5 = yesterday's results + saved plans, 6 = orders at ship, carry-over, output vs target, 7 = printer load per printer group, 8 = started units + where carried-over work is waiting, 9 = no logged / not-logged hours in the report, 10 = planned-but-not-logged warning, 11 = ShipStation import, 12 = ShipStation orders read per store, 13 = ShipStation order picking, hourly import, 14 = hours only in the by-tech table, 15 = done and hours by step, 16 = step hours at target rate, 17 = today's forecast before yesterday, 18 = pull hours worked from the timeclock, 19 = auto entries for unlogged ShipStation shipments, 20 = oldest dates saved with the plan
 const MAX_RECIPIENTS = 25;          // per report
 const MAX_REPORTS_PER_DAY = 20;     // guards the Gmail sending quota
 const ENTRY_COLS = ['id','date','start','end','employee','productId','stepId','kind','qty','distributor','printer','note','createdAt','updatedAt','deleted','startLocal','endLocal','minutes','pausedMs','pausedAt','orders','picks'];
@@ -361,6 +361,10 @@ function emailReport_(r) {
   const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '')) ? String(r.date) : '';
   const plan = {};
   if (r.plan && typeof r.plan === 'object') Object.keys(r.plan).slice(0, 40).forEach(k => { const n = Number(r.plan[k]); if (k.length <= 40 && isFinite(n) && n > 0) plan[k] = n; });
+  // oldest order date per planned product, so work carried to the next day keeps its date
+  const oldest = {};
+  if (r.planOldest && typeof r.planOldest === 'object') Object.keys(r.planOldest).slice(0, 40).forEach(k => { const d = String(r.planOldest[k] || ''); if (plan[k] && /^\d{4}-\d{2}-\d{2}$/.test(d)) oldest[k] = d; });
+  if (Object.keys(oldest).length) plan._oldest = oldest;
   log.appendRow([new Date(), label, period, Math.round(labor * 10) / 10, Math.round(people * 10) / 10, Math.round(printer * 10) / 10, sentBy, list.join(', '),
     reportDate, JSON.stringify(plan), res ? JSON.stringify({ date: res.label, productivity: res.productivity, earned: res.earned, worked: res.worked, logged: res.logged, techs: res.techs, shipped: res.products, carry: res.carry }) : '']);
   return { ok: true, sentTo: list.length };
@@ -392,7 +396,12 @@ function getPlan_(date) {
   const rows = log.getRange(2, 1, log.getLastRow() - 1, REPORT_COLS.length).getValues();
   for (let i = rows.length - 1; i >= 0; i--) {
     const d = rows[i][8] instanceof Date ? Utilities.formatDate(rows[i][8], Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(rows[i][8]);
-    if (rows[i][2] === 'day' && d === date) { try { return { ok: true, plan: JSON.parse(rows[i][9] || '{}'), sentAt: rows[i][0] instanceof Date ? rows[i][0].getTime() : null }; } catch (e) { return { ok: true, plan: null }; } }
+    if (rows[i][2] === 'day' && d === date) {
+      try {
+        const plan = JSON.parse(rows[i][9] || '{}'), oldest = plan._oldest || null; delete plan._oldest;
+        return { ok: true, plan: plan, oldest: oldest, sentAt: rows[i][0] instanceof Date ? rows[i][0].getTime() : null };
+      } catch (e) { return { ok: true, plan: null }; }
+    }
   }
   return { ok: true, plan: null };
 }

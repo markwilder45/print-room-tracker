@@ -66,8 +66,10 @@ timeclock; everything else comes from the floor log for that date.
   report shows where open units are waiting and the hours to finish them. The day forecast adds those remaining steps
   to today's labor hours, labelled "carried over". Planned units are new work only. Started vs shipped per product is
   in the report (script version 8).
-- **Planned but not logged:** when yesterday's planned units are well above what was logged at the first step, the
-  page, the email panel and the report flag it, since carry-over only follows logged units (script version 10).
+- **Planned work not started stays planned:** on the Day view, today's planned units fill in once when the boxes are empty. For a
+  product ShipStation doesn't cover (bulk wrapping paper, for example), last report's planned units minus the units logged at
+  its first step carry into today, labelled "includes work planned <date>, not started", with their oldest order date (saved with
+  each report's plan from script version 20). ShipStation products fill from their orders nobody has started.
 - **Output vs target:** the work finished at target pace divided by hours worked, with units done vs expected per step.
 - **Rates:** the forecast uses each step's Setup target; the measured pace is only used for a step with no target.
 - **Orders-per-hour targets:** on Setup, a product's finishing step can set "Target counts" to Orders. Its target is
