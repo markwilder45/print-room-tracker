@@ -1776,7 +1776,8 @@ function carryPlanned(){
     const left = (Number(resPlan[p.id]) || 0) - (R.products.find(x => x.id === p.id)?.started || 0);
     if (left <= 0) continue;
     fcPlan[p.id] = left; fcCarried[p.id] = resPlanFor;
-    if (resPlanOldest?.[p.id] && !fcOldest[p.id]) fcOldest[p.id] = resPlanOldest[p.id];
+    // the oldest order date saved with that report's plan; reports sent before script version 20 didn't save one, so use the day it was planned
+    fcOldest[p.id] = resPlanOldest?.[p.id] || resPlanFor;
     n++;
   }
   try { localStorage.setItem("prt.oldest", JSON.stringify(fcOldest)); } catch {}
